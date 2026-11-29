@@ -34,12 +34,16 @@ def frame_count(
 ) -> int | None:
     """How many frames the first video or audio track holds, read from the MP4's
     sample table without decoding; None when it has no such track. A fragmented
-    MP4 keeps its frames outside that table and counts 0."""
+    MP4 keeps its frames outside that table and counts 0. Raises ValueError when
+    the file's tables can't be read."""
     with _open(source) as file:
-        found = _track(file, b"vide" if kind == "video" else b"soun")
-        if found is None:
-            return None
-        (count,) = struct.unpack(">I", _read(file, found[2][b"stsz"], 8, 4))
+        try:
+            found = _track(file, b"vide" if kind == "video" else b"soun")
+            if found is None:
+                return None
+            (count,) = struct.unpack(">I", _read(file, found[2][b"stsz"], 8, 4))
+        except (KeyError, struct.error) as error:
+            raise ValueError(f"{source}: unreadable MP4 tables") from error
         return int(count)
 
 

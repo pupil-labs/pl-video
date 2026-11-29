@@ -256,3 +256,11 @@ def test_frame_count_reads_the_tables(name: str) -> None:
         assert frame_count(path, "audio") == len(AudioReader(path))
     else:
         assert frame_count(path, "audio") is None
+
+
+def test_frame_count_of_a_cut_short_mp4_raises(tmp_path: Path) -> None:
+    path = tmp_path / "cut.mp4"
+    path.write_bytes(VIDEO.read_bytes()[:24])
+
+    with pytest.raises(ValueError, match="unreadable MP4 tables"):
+        frame_count(path, "video")
