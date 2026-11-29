@@ -91,7 +91,7 @@ It assumes closed keyframe groups, as Neon and Pupil Invisible write them: no fr
 
 `video_path` can also be an `http://` or `https://` URL. `video.timestamps` then needs the `http` extra: `pip install "pupil-labs-video[http]"`.
 
-`AudioReader` reads the audio stream the same way, by audio frame, as `docs/adr/0002-audio-is-indexed-by-frame.md` records:
+`AudioReader` reads the audio stream the same way, by audio frame, as `docs/adr/0002-audio-is-indexed-by-frame.md` records. It assumes AAC as Neon and Pupil Invisible write it: no edit list and no perceptual noise substitution. With an edit list, it counts a priming packet that decodes to nothing as a frame; with noise substitution, a frame read after a seek has different noise from the same frame read in order.
 
 ```python
 from pupil_labs.video_reader import AudioReader

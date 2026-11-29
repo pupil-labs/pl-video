@@ -46,4 +46,4 @@ class AudioFrame:
     "Presentation timestamp in the stream's time base."
 
     samples: npt.NDArray[np.float32] = field(repr=False)
-    "Each channel's samples from -1 to 1, shaped (channels, samples)."
+    "Each channel's samples as the decoder gives them, shaped (channels, samples)."

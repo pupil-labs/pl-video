@@ -34,6 +34,9 @@ class AudioReader:
         self._source = source
         self._container = av.open(source, "r")
         self._stream = self._container.streams.audio[0]
+        for stream in self._container.streams:
+            if stream is not self._stream:
+                stream.discard = av.stream.Discard.all  # or demuxing reads them
         self._entries = self._stream.index_entries
         tb = self._stream.time_base
         assert tb is not None

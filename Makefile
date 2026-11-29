@@ -9,7 +9,10 @@ PRETTIER := npm exec --yes --package=prettier@$(PRETTIER_VERSION) -- prettier
 # Checked with Neon X's rules, in ruff.reader.toml and mypy.reader.ini.
 READER := src/pupil_labs/video_reader tests/video_reader tools
 
-.PHONY: lint format-check typecheck deptry prettier-format check
+.PHONY: format lint format-check typecheck deptry prettier-format check
+format: ## Format the new reader's code; pl-video's old code keeps its own format
+	uv run --locked ruff format --config ruff.reader.toml $(READER)
+
 lint:
 	@echo "🚀 Linting code: Running ruff"
 	uv run --locked ruff check --config ruff.reader.toml $(READER)
