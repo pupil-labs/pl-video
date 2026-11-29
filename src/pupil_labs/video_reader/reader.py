@@ -3,7 +3,7 @@ from functools import cached_property
 from itertools import chain
 from os import PathLike
 from types import EllipsisType, TracebackType
-from typing import Any, Self, overload
+from typing import Any, Literal, Self, overload
 
 import av
 import numpy as np
@@ -57,8 +57,10 @@ class VideoReader:
     @overload
     def __getitem__(self, key: FrameKey) -> VideoFrame: ...
     @overload
-    def __getitem__(self, key: SelectionKey) -> "Selection": ...
-    def __getitem__(self, key: FrameKey | SelectionKey) -> "VideoFrame | Selection":
+    def __getitem__(self, key: SelectionKey) -> "Selection[VideoFrame]": ...
+    def __getitem__(
+        self, key: FrameKey | SelectionKey
+    ) -> "VideoFrame | Selection[VideoFrame]":
         selected = _select(self._length, key)
         if isinstance(selected, int):
             return self._frame(selected)
@@ -95,9 +97,9 @@ class VideoReader:
         """Frame times in seconds: those passed in, or each frame's pts in seconds."""
         if self._timestamps is not None:
             return self._timestamps
-        times = shown_times(self._source)
+        times = shown_times(self._source, b"vide")
         if times is None or len(times) != self._length:
-            return _read_timestamps(self._source)
+            return _read_timestamps(self._source, "video")
         return times
 
     @property
@@ -166,7 +168,7 @@ class VideoReader:
             yield start, targets
 
 
-class Selection(Sequence[VideoFrame]):
+class Selection[T](Sequence[T]):
     """Frames picked from a reader, in the order the key picked them.
 
     The indices are fixed and checked when the selection is made; frames are
@@ -175,8 +177,8 @@ class Selection(Sequence[VideoFrame]):
 
     def __init__(
         self,
-        frame_at: Callable[[int], VideoFrame],
-        frames_at: Callable[[list[int]], Iterator[VideoFrame]],
+        frame_at: Callable[[int], T],
+        frames_at: Callable[[list[int]], Iterator[T]],
         indices: npt.NDArray[np.intp],
     ) -> None:
         self._frame_at = frame_at
@@ -187,16 +189,16 @@ class Selection(Sequence[VideoFrame]):
         return len(self._indices)
 
     @overload
-    def __getitem__(self, key: FrameKey) -> VideoFrame: ...
+    def __getitem__(self, key: FrameKey) -> T: ...
     @overload
-    def __getitem__(self, key: SelectionKey) -> "Selection": ...
-    def __getitem__(self, key: FrameKey | SelectionKey) -> "VideoFrame | Selection":
+    def __getitem__(self, key: SelectionKey) -> "Selection[T]": ...
+    def __getitem__(self, key: FrameKey | SelectionKey) -> "T | Selection[T]":
         selected = _select(len(self._indices), key)
         if isinstance(selected, int):
             return self._frame_at(int(self._indices[selected]))
         return Selection(self._frame_at, self._frames_at, self._indices[selected])
 
-    def __iter__(self) -> Iterator[VideoFrame]:
+    def __iter__(self) -> Iterator[T]:
         return self._frames_at(self._indices.tolist())
 
     def __repr__(self) -> str:
@@ -230,9 +232,12 @@ def _select(length: int, key: FrameKey | SelectionKey) -> int | npt.NDArray[np.i
     return array.astype(np.intp) % length
 
 
-def _read_timestamps(source: str | PathLike[str]) -> npt.NDArray[np.float64]:
+def _read_timestamps(
+    source: str | PathLike[str], kind: Literal["video", "audio"]
+) -> npt.NDArray[np.float64]:
     with av.open(source, "r") as container:
-        stream = container.streams.video[0]
+        streams = container.streams
+        stream = streams.audio[0] if kind == "audio" else streams.video[0]
         assert stream.time_base is not None
         pts = [p.pts for p in container.demux(stream) if p.pts is not None]
         time_base = stream.time_base

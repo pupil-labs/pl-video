@@ -91,7 +91,19 @@ It assumes closed keyframe groups, as Neon and Pupil Invisible write them: no fr
 
 `video_path` can also be an `http://` or `https://` URL. `video.timestamps` then needs the `http` extra: `pip install "pupil-labs-video[http]"`.
 
-It needs Python 3.13. Two commands hold it to pl-video's `Reader` on the videos under `/mnt/data/recordings` and `tests/data` (`git lfs pull` first):
+`AudioReader` reads the audio stream the same way, by audio frame, as `docs/adr/0002-audio-is-indexed-by-frame.md` records:
 
-- `make compare` compares `index`, `time`, `pts`, `.bgr`, `.rgb` and `.gray` of every frame and lists each mismatch.
+```python
+from pupil_labs.video_reader import AudioReader
+
+with AudioReader(video_path) as audio:
+    frame = audio[1000]  # index, time, pts, samples: float32, channels x samples
+    times = audio.timestamps  # each frame's time in seconds
+    for frame in audio[400:450]:  # frames that follow each other decode without a seek
+        samples = frame.samples
+```
+
+It needs Python 3.13. Two commands hold both readers to pl-video's `Reader` on the videos under `/mnt/data/recordings` and `tests/data` (`git lfs pull` first):
+
+- `make compare` compares `index`, `time`, `pts`, `.bgr`, `.rgb` and `.gray` of every video frame, and `index`, `time`, `pts` and `samples` of every audio frame, read in order and shuffled, and lists each mismatch.
 - `make benchmark` times both readers per scenario and video, five fresh processes each, and checks the new one is no slower and uses no more memory.
