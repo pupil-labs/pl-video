@@ -637,9 +637,18 @@
     <span class="n">at_12_5_s</span> <span class="o">=</span> <span class="n">video</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">searchsorted</span><span class="p">(</span><span class="n">video</span><span class="o">.</span><span class="n">timestamps</span><span class="p">,</span> <span class="mf">12.5</span><span class="p">)]</span>  <span class="c1"># a frame by time</span>
 </code></pre></div>
 <p>It assumes closed keyframe groups, as Neon and Pupil Invisible write them: no frame refers to one before its group's keyframe. On an open-GOP file it returns wrong images for the frames that do.</p>
-<p>It needs Python 3.13. Two commands hold it to pl-video's <code>Reader</code> on the videos under <code>/mnt/data/recordings</code> and <code>tests/data</code> (<code>git lfs pull</code> first):</p>
+<p><code>AudioReader</code> reads the audio stream the same way, by audio frame, as <code>docs/adr/0002-audio-is-indexed-by-frame.md</code> records. It assumes AAC as Neon and Pupil Invisible write it: no edit list and no perceptual noise substitution. With an edit list, it counts a priming packet that decodes to nothing as a frame; with noise substitution, a frame read after a seek has different noise from the same frame read in order.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pupil_labs.video_reader</span><span class="w"> </span><span class="kn">import</span> <span class="n">AudioReader</span>
+
+<span class="k">with</span> <span class="n">AudioReader</span><span class="p">(</span><span class="n">video_path</span><span class="p">)</span> <span class="k">as</span> <span class="n">audio</span><span class="p">:</span>
+    <span class="n">frame</span> <span class="o">=</span> <span class="n">audio</span><span class="p">[</span><span class="mi">1000</span><span class="p">]</span>  <span class="c1"># index, time, pts, samples: float32, channels x samples</span>
+    <span class="n">times</span> <span class="o">=</span> <span class="n">audio</span><span class="o">.</span><span class="n">timestamps</span>  <span class="c1"># each frame&#39;s time in seconds</span>
+    <span class="k">for</span> <span class="n">frame</span> <span class="ow">in</span> <span class="n">audio</span><span class="p">[</span><span class="mi">400</span><span class="p">:</span><span class="mi">450</span><span class="p">]:</span>  <span class="c1"># frames that follow each other decode without a seek</span>
+        <span class="n">samples</span> <span class="o">=</span> <span class="n">frame</span><span class="o">.</span><span class="n">samples</span>
+</code></pre></div>
+<p>It needs Python 3.13. Two commands hold both readers to pl-video's <code>Reader</code> on the videos under <code>/mnt/data/recordings</code> and <code>tests/data</code> (<code>git lfs pull</code> first):</p>
 <ul>
-<li><code>make compare</code> compares <code>index</code>, <code>time</code>, <code>pts</code>, <code>.bgr</code>, <code>.rgb</code> and <code>.gray</code> of every frame and lists each mismatch.</li>
+<li><code>make compare</code> compares <code>index</code>, <code>time</code>, <code>pts</code>, <code>.bgr</code>, <code>.rgb</code> and <code>.gray</code> of every video frame, and <code>index</code>, <code>time</code>, <code>pts</code> and <code>samples</code> of every audio frame, read in order and shuffled, and lists each mismatch.</li>
 <li><code>make benchmark</code> times both readers per scenario and video, five fresh processes each, and checks the new one is no slower and uses no more memory.</li>
 </ul>
 
