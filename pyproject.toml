@@ -18,12 +18,14 @@ classifiers = [
 dependencies = [
     "numpy",
     "av>=19",
+    "fsspec",
     "universal_pathlib",
     "packaging>=26.0",
 ]
 
 [project.optional-dependencies]
 examples = ["opencv-python", "tqdm"]
+http = ["fsspec[http]"]
 
 [project.urls]
 Homepage = "https://pupil-labs.github.io/pl-video"
@@ -38,6 +40,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
+    "pupil-labs-video[http]",
     "deptry>=0.20.0",
     "ipython",
     "mypy>=0.991",

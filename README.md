@@ -89,6 +89,8 @@ with VideoReader(video_path) as video:
 
 It assumes closed keyframe groups, as Neon and Pupil Invisible write them: no frame refers to one before its group's keyframe. On an open-GOP file it returns wrong images for the frames that do.
 
+`video_path` can also be an `http://` or `https://` URL. `video.timestamps` then needs the `http` extra: `pip install "pupil-labs-video[http]"`.
+
 It needs Python 3.13. Two commands hold it to pl-video's `Reader` on the videos under `/mnt/data/recordings` and `tests/data` (`git lfs pull` first):
 
 - `make compare` compares `index`, `time`, `pts`, `.bgr`, `.rgb` and `.gray` of every frame and lists each mismatch.

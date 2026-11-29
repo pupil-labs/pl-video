@@ -3,6 +3,7 @@ import struct
 from os import PathLike
 from typing import BinaryIO
 
+import fsspec  # type: ignore[import-untyped]
 import numpy as np
 import numpy.typing as npt
 
@@ -15,8 +16,8 @@ def shown_times(source: str | PathLike[str]) -> npt.NDArray[np.float64] | None:
     None when the track has an edit list or composition offsets, which make its
     shown times differ from its decode times.
     """
-    with open(source, "rb") as file:
-        moov = dict(_boxes(file, (0, os.fstat(file.fileno()).st_size)))[b"moov"]
+    with _open(source) as file:
+        moov = dict(_boxes(file, (0, file.seek(0, os.SEEK_END))))[b"moov"]
         for kind, trak in _boxes(file, moov):
             if kind != b"trak":
                 continue
@@ -29,6 +30,16 @@ def shown_times(source: str | PathLike[str]) -> npt.NDArray[np.float64] | None:
                 return None
             return _decode_times(file, stbl[b"stts"]) / _timescale(file, mdia[b"mdhd"])
     return None
+
+
+def _open(source: str | PathLike[str]) -> BinaryIO:
+    # fsspec.open would take a "::" in a path or an IPv6 URL for a chain of filesystems.
+    if str(source).startswith(("http://", "https://")):
+        file: BinaryIO = fsspec.filesystem("http").open(
+            str(source), "rb", block_size=1 << 16
+        )
+        return file
+    return open(source, "rb")
 
 
 def _boxes(file: BinaryIO, span: _Span) -> list[tuple[bytes, _Span]]:
