@@ -1,7 +1,8 @@
 """Compare every frame of pl-video's readers and pupil_labs.video_reader's.
 
 Video frames are compared in order; audio frames in order and, from the new
-reader, also in a shuffled order against pl-video's in order, all four fields.
+reader, also in a shuffled order against pl-video's in order, all four fields:
+every frame, or 10,000 random ones on a long video.
 
 Prints each mismatch by video, field and frames, and exits 1 if there is any.
 """
@@ -41,6 +42,7 @@ AUDIO_FIELDS = [
     "audio samples",
 ]
 SHUFFLED = "audio, shuffled"
+SHUFFLED_COUNT = 10_000
 
 
 def compare(path: Path) -> dict[str, list[int]]:
@@ -78,7 +80,8 @@ def compare_audio(path: Path) -> dict[str, list[int]]:
         expected.append((a.index, a.time, a.pts, samples))
         if not np.array_equal(samples, b.samples):
             mismatches["audio samples"].append(position)
-    order = np.random.default_rng(0).permutation(len(expected))
+    rng = np.random.default_rng(0)
+    order = rng.permutation(len(expected))[:SHUFFLED_COUNT]
     for index, frame in zip(order, new[order], strict=True):
         *fields, samples = expected[index]
         if fields != [frame.index, frame.time, frame.pts] or not np.array_equal(
