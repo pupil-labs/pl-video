@@ -228,17 +228,6 @@ def test_a_double_colon_in_a_path_is_part_of_its_name(tmp_path: Path) -> None:
     assert times.tolist() == VideoReader(VIDEO).timestamps.tolist()
 
 
-def test_passed_timestamps_become_the_frames_times() -> None:
-    timestamps = np.arange(LENGTH) * 0.5 + 100
-    reader = VideoReader(VIDEO, timestamps=timestamps)
-
-    assert reader[7].time == 103.5
-    assert [frame.time for frame in reader[-2:]] == timestamps[-2:].tolist()
-    assert reader.duration == pytest.approx(LENGTH * 0.5)
-    with pytest.raises(ValueError, match="174 timestamps for 175 frames"):
-        VideoReader(VIDEO, timestamps=timestamps[1:])
-
-
 def test_a_decoder_seeks_again_for_a_frame_it_already_handed_out() -> None:
     decoder = Decoder(DATA / "out_of_order_pts.mp4")
     decoder.collect(2000, [2330])

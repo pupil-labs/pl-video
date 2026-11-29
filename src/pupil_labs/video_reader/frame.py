@@ -11,7 +11,7 @@ class VideoFrame:
     "Position of the frame in the video."
 
     time: float
-    "Timestamp in seconds: the one passed to the reader, or `pts` in seconds."
+    "`pts` in seconds."
 
     pts: int
     "Presentation timestamp in the stream's time base."

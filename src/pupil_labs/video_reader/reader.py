@@ -29,24 +29,12 @@ class VideoReader:
 
     `reader[i]` decodes one frame. A slice, a Boolean mask or an array of indices
     returns a `Selection`, which decodes nothing until a frame is asked for.
-    `timestamps`, one per frame, become the frames' `time` instead of their pts.
     """
 
-    def __init__(
-        self,
-        source: str | PathLike[str],
-        timestamps: npt.ArrayLike | None = None,
-    ) -> None:
+    def __init__(self, source: str | PathLike[str]) -> None:
         self._source = source
-        self._timestamps = (
-            None if timestamps is None else np.array(timestamps, dtype=np.float64)
-        )
-        self._decoder = Decoder(source, self._timestamps)
+        self._decoder = Decoder(source)
         self._length = len(self._decoder)
-        if self._timestamps is not None and self._timestamps.shape != (self._length,):
-            raise ValueError(
-                f"{len(self._timestamps)} timestamps for {self._length} frames"
-            )
         self._cache: dict[int, VideoFrame] = {}
         self._cached_group = (0, 0)
         self._previous = -1
@@ -94,9 +82,7 @@ class VideoReader:
 
     @cached_property
     def timestamps(self) -> npt.NDArray[np.float64]:
-        """Frame times in seconds: those passed in, or each frame's pts in seconds."""
-        if self._timestamps is not None:
-            return self._timestamps
+        """Each frame's pts in seconds."""
         times = shown_times(self._source, b"vide")
         if times is None or len(times) != self._length:
             return _read_timestamps(self._source, "video")
@@ -105,16 +91,11 @@ class VideoReader:
     @property
     def rate(self) -> float:
         """Average frame rate in Hz."""
-        if self._timestamps is not None:
-            return float(1 / np.mean(np.diff(self._timestamps)))
         return self._decoder.average_rate
 
     @property
     def duration(self) -> float:
         """Duration in seconds, including the last frame's."""
-        if self._timestamps is not None:
-            span = float(self._timestamps[-1] - self._timestamps[0])
-            return span + 1 / self.rate
         return self._decoder.duration
 
     def _frame(self, index: int) -> VideoFrame:
@@ -148,7 +129,7 @@ class VideoReader:
         keyframe = first[0]
         yield from frames_in_order(
             self._decoder,
-            lambda threads: Decoder(self._source, self._timestamps, threads),
+            lambda threads: Decoder(self._source, threads),
             chain([first], jobs),
             self._decoder.group_end(keyframe) - keyframe,
         )
