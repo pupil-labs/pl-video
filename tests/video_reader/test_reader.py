@@ -12,7 +12,13 @@ import av
 import numpy as np
 import pytest
 
-from pupil_labs.video_reader import Selection, VideoFrame, VideoReader
+from pupil_labs.video_reader import (
+    AudioReader,
+    Selection,
+    VideoFrame,
+    VideoReader,
+    frame_count,
+)
 from pupil_labs.video_reader._decoder import Decoder
 from pupil_labs.video_reader._mp4 import shown_times
 
@@ -235,3 +241,18 @@ def test_a_decoder_seeks_again_for_a_frame_it_already_handed_out() -> None:
     frames = decoder.collect(2000, [2329, 2330])
 
     assert sorted(frames) == [2329, 2330]
+
+
+@pytest.mark.parametrize(
+    "name", sorted(str(p.relative_to(DATA)) for p in DATA.glob("**/*.mp4"))
+)
+def test_frame_count_reads_the_tables(name: str) -> None:
+    path = DATA / name
+    with av.open(path) as container:
+        has_audio = bool(container.streams.audio)
+
+    assert frame_count(path, "video") == len(VideoReader(path))
+    if has_audio:
+        assert frame_count(path, "audio") == len(AudioReader(path))
+    else:
+        assert frame_count(path, "audio") is None

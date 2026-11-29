@@ -1,7 +1,7 @@
 import os
 import struct
 from os import PathLike
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 
 import fsspec  # type: ignore[import-untyped]
 import numpy as np
@@ -20,18 +20,44 @@ def shown_times(
     shown times differ from its decode times.
     """
     with _open(source) as file:
-        moov = dict(_boxes(file, (0, file.seek(0, os.SEEK_END))))[b"moov"]
-        for kind, trak in _boxes(file, moov):
-            if kind != b"trak":
-                continue
-            track = dict(_boxes(file, trak))
-            mdia = dict(_boxes(file, track[b"mdia"]))
-            if _read(file, mdia[b"hdlr"], 8, 4) != handler:
-                continue
-            stbl = dict(_boxes(file, dict(_boxes(file, mdia[b"minf"]))[b"stbl"]))
-            if b"edts" in track or b"ctts" in stbl:
-                return None
-            return _decode_times(file, stbl[b"stts"]) / _timescale(file, mdia[b"mdhd"])
+        found = _track(file, handler)
+        if found is None:
+            return None
+        track, mdia, stbl = found
+        if b"edts" in track or b"ctts" in stbl:
+            return None
+        return _decode_times(file, stbl[b"stts"]) / _timescale(file, mdia[b"mdhd"])
+
+
+def frame_count(
+    source: str | PathLike[str], kind: Literal["video", "audio"]
+) -> int | None:
+    """How many frames the first video or audio track holds, read from the MP4's
+    sample table without decoding; None when it has no such track. A fragmented
+    MP4 keeps its frames outside that table and counts 0."""
+    with _open(source) as file:
+        found = _track(file, b"vide" if kind == "video" else b"soun")
+        if found is None:
+            return None
+        (count,) = struct.unpack(">I", _read(file, found[2][b"stsz"], 8, 4))
+        return int(count)
+
+
+type _Boxes = dict[bytes, _Span]
+
+
+def _track(file: BinaryIO, handler: bytes) -> tuple[_Boxes, _Boxes, _Boxes] | None:
+    """The boxes of the first track with this handler: its trak, mdia and stbl."""
+    moov = dict(_boxes(file, (0, file.seek(0, os.SEEK_END))))[b"moov"]
+    for kind, trak in _boxes(file, moov):
+        if kind != b"trak":
+            continue
+        track = dict(_boxes(file, trak))
+        mdia = dict(_boxes(file, track[b"mdia"]))
+        if _read(file, mdia[b"hdlr"], 8, 4) != handler:
+            continue
+        stbl = dict(_boxes(file, dict(_boxes(file, mdia[b"minf"]))[b"stbl"]))
+        return track, mdia, stbl
     return None
 
 
