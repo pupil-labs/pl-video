@@ -6,7 +6,7 @@ import numpy.typing as npt
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class Frame:
+class VideoFrame:
     index: int
     "Position of the frame in the video."
 

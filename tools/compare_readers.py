@@ -14,7 +14,7 @@ import av
 import numpy as np
 
 from pupil_labs.video import Reader as OldReader
-from pupil_labs.video_reader import Reader
+from pupil_labs.video_reader import VideoReader
 
 TEST_DATA = Path(__file__).parent.parent / "tests/data"
 RECORDINGS = Path("/mnt/data/recordings")
@@ -35,7 +35,7 @@ FIELDS = ["length", "index", "time", "pts", "bgr", "rgb", "gray"]
 def compare(path: Path) -> dict[str, list[int]]:
     warnings.simplefilter("ignore")
     av.logging.set_level(av.logging.PANIC)
-    old, new = OldReader(path), Reader(path)
+    old, new = OldReader(path), VideoReader(path)
     mismatches: dict[str, list[int]] = {field: [] for field in FIELDS}
     if len(old) != len(new):
         mismatches["length"].append(len(new))

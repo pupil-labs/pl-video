@@ -81,10 +81,10 @@ def run_child(reader_name: str, scenario: str, video: str) -> None:
         for i in picked:
             old[i].bgr  # noqa: B018
     else:
-        from pupil_labs.video_reader import Reader  # noqa: PLC0415
+        from pupil_labs.video_reader import VideoReader  # noqa: PLC0415
 
         start = time.perf_counter()
-        reader = Reader(path)
+        reader = VideoReader(path)
         if scenario not in SINGLE:
             start = time.perf_counter()
         if reader_name == "new lazy":

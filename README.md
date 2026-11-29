@@ -75,9 +75,9 @@ with (plv.Writer(out_path) as writer):
 
 ```python
 import numpy as np
-from pupil_labs.video_reader import Reader
+from pupil_labs.video_reader import VideoReader
 
-with Reader(video_path) as video:
+with VideoReader(video_path) as video:
     frame = video[-1]  # one frame: index, time, pts, bgr, rgb, gray
     every_tenth = video[::10]  # a Selection: nothing decoded yet
     picked = video[[5, 3, 5]]  # any order, repeats allowed

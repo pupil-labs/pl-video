@@ -12,7 +12,7 @@ import numpy.typing as npt
 from pupil_labs.video_reader._decoder import Decoder
 from pupil_labs.video_reader._mp4 import shown_times
 from pupil_labs.video_reader._parallel import Job, frames_in_order
-from pupil_labs.video_reader.frame import Frame
+from pupil_labs.video_reader.frame import VideoFrame
 
 type FrameKey = int | np.integer[Any]
 type SelectionKey = (
@@ -24,7 +24,7 @@ type SelectionKey = (
 )
 
 
-class Reader:
+class VideoReader:
     """Frames of the first video stream of an MP4 file, indexed like a numpy array.
 
     `reader[i]` decodes one frame. A slice, a Boolean mask or an array of indices
@@ -47,7 +47,7 @@ class Reader:
             raise ValueError(
                 f"{len(self._timestamps)} timestamps for {self._length} frames"
             )
-        self._cache: dict[int, Frame] = {}
+        self._cache: dict[int, VideoFrame] = {}
         self._cached_group = (0, 0)
         self._previous = -1
 
@@ -55,16 +55,16 @@ class Reader:
         return self._length
 
     @overload
-    def __getitem__(self, key: FrameKey) -> Frame: ...
+    def __getitem__(self, key: FrameKey) -> VideoFrame: ...
     @overload
     def __getitem__(self, key: SelectionKey) -> "Selection": ...
-    def __getitem__(self, key: FrameKey | SelectionKey) -> "Frame | Selection":
+    def __getitem__(self, key: FrameKey | SelectionKey) -> "VideoFrame | Selection":
         selected = _select(self._length, key)
         if isinstance(selected, int):
             return self._frame(selected)
         return Selection(self._frame, self._frames, selected)
 
-    def __iter__(self) -> Iterator[Frame]:
+    def __iter__(self) -> Iterator[VideoFrame]:
         return iter(self[:])
 
     def __enter__(self) -> Self:
@@ -115,7 +115,7 @@ class Reader:
             return span + 1 / self.rate
         return self._decoder.duration
 
-    def _frame(self, index: int) -> Frame:
+    def _frame(self, index: int) -> VideoFrame:
         previous, self._previous = self._previous, index
         frame = self._cache.get(index)
         if frame is not None:
@@ -138,7 +138,7 @@ class Reader:
             frame = self._cache.get(index)
         return frame
 
-    def _frames(self, indices: list[int]) -> Iterator[Frame]:
+    def _frames(self, indices: list[int]) -> Iterator[VideoFrame]:
         jobs = self._jobs(indices)
         first = next(jobs, None)
         if first is None:
@@ -166,7 +166,7 @@ class Reader:
             yield start, targets
 
 
-class Selection(Sequence[Frame]):
+class Selection(Sequence[VideoFrame]):
     """Frames picked from a reader, in the order the key picked them.
 
     The indices are fixed and checked when the selection is made; frames are
@@ -175,8 +175,8 @@ class Selection(Sequence[Frame]):
 
     def __init__(
         self,
-        frame_at: Callable[[int], Frame],
-        frames_at: Callable[[list[int]], Iterator[Frame]],
+        frame_at: Callable[[int], VideoFrame],
+        frames_at: Callable[[list[int]], Iterator[VideoFrame]],
         indices: npt.NDArray[np.intp],
     ) -> None:
         self._frame_at = frame_at
@@ -187,16 +187,16 @@ class Selection(Sequence[Frame]):
         return len(self._indices)
 
     @overload
-    def __getitem__(self, key: FrameKey) -> Frame: ...
+    def __getitem__(self, key: FrameKey) -> VideoFrame: ...
     @overload
     def __getitem__(self, key: SelectionKey) -> "Selection": ...
-    def __getitem__(self, key: FrameKey | SelectionKey) -> "Frame | Selection":
+    def __getitem__(self, key: FrameKey | SelectionKey) -> "VideoFrame | Selection":
         selected = _select(len(self._indices), key)
         if isinstance(selected, int):
             return self._frame_at(int(self._indices[selected]))
         return Selection(self._frame_at, self._frames_at, self._indices[selected])
 
-    def __iter__(self) -> Iterator[Frame]:
+    def __iter__(self) -> Iterator[VideoFrame]:
         return self._frames_at(self._indices.tolist())
 
     def __repr__(self) -> str:

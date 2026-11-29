@@ -4,7 +4,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from queue import LifoQueue
 
 from pupil_labs.video_reader._decoder import Decoder
-from pupil_labs.video_reader.frame import Frame
+from pupil_labs.video_reader.frame import VideoFrame
 
 type Job = tuple[int, list[int]]
 "A keyframe and the frames to take from its group, in the order asked for."
@@ -20,7 +20,7 @@ def frames_in_order(
     open_decoder: Callable[[int | None], Decoder],
     jobs: Iterator[Job],
     group_length: int,
-) -> Iterator[Frame]:
+) -> Iterator[VideoFrame]:
     """Yield the jobs' frames in order, decoding up to two groups' frames ahead.
 
     Only one group's when `decoder` decodes with all threads, as it does for
@@ -42,7 +42,7 @@ def frames_in_order(
 
     def collect(
         threads: int | None, keyframe: int, targets: list[int]
-    ) -> dict[int, Frame]:
+    ) -> dict[int, VideoFrame]:
         decoders = idle[threads]
         worker = open_decoder(threads) if decoders.empty() else decoders.get()
         try:
@@ -50,7 +50,7 @@ def frames_in_order(
         finally:
             decoders.put(worker)
 
-    pending: deque[tuple[Job, Future[dict[int, Frame]] | None]] = deque()
+    pending: deque[tuple[Job, Future[dict[int, VideoFrame]] | None]] = deque()
     upcoming = next(jobs, None)
     previous: int | None = None
     in_flight = 0
@@ -93,7 +93,9 @@ def frames_in_order(
                     decoders.get().close()
 
 
-def _hand_out(frames: dict[int, Frame], targets: list[int]) -> Iterator[Frame]:
+def _hand_out(
+    frames: dict[int, VideoFrame], targets: list[int]
+) -> Iterator[VideoFrame]:
     last = {index: position for position, index in enumerate(targets)}
     for position, index in enumerate(targets):
         yield frames.pop(index) if last[index] == position else frames[index]

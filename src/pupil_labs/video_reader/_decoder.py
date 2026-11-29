@@ -8,7 +8,7 @@ import numpy as np
 import numpy.typing as npt
 from av.video.stream import VideoStream
 
-from pupil_labs.video_reader.frame import Frame
+from pupil_labs.video_reader.frame import VideoFrame
 
 # Frames this small decode too fast to keep more than four threads busy.
 _SMALL = 1_000_000
@@ -51,7 +51,7 @@ class Decoder:
         self._slots: dict[int, deque[int]] = {}
         self._groups: deque[_Group] = deque()
         self._drain_at_group_end = True
-        self._ahead: dict[int, Frame] = {}
+        self._ahead: dict[int, VideoFrame] = {}
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -101,7 +101,7 @@ class Decoder:
             and self.keyframe_before(index) == self._next_start
         )
 
-    def collect(self, keyframe: int, targets: list[int]) -> dict[int, Frame]:
+    def collect(self, keyframe: int, targets: list[int]) -> dict[int, VideoFrame]:
         """Decode the targets, all in the group that starts at `keyframe`.
 
         Frames that come out past the last target are kept for the next call.
@@ -112,7 +112,7 @@ class Decoder:
         last = max(targets)
         unneeded = self._unneeded_after(last)
         found = {i: self._ahead[i] for i in wanted if i in self._ahead}
-        ahead: dict[int, Frame] = {}
+        ahead: dict[int, VideoFrame] = {}
         while len(found) < len(wanted):
             if unneeded is not None and len(self._queue) <= unneeded:
                 frames = self._stop()
@@ -142,7 +142,7 @@ class Decoder:
                 return len(self._queue) - needed[-1] - 1 if needed else len(self._queue)
         return None
 
-    def _stop(self) -> list[Frame]:
+    def _stop(self) -> list[VideoFrame]:
         """Decode what was fed and drop the rest; the next frame needs a seek."""
         try:
             decoded = self._codec.decode(None)
@@ -172,7 +172,7 @@ class Decoder:
         self._ahead = {}
         self._load_group()
 
-    def step(self) -> list[Frame]:
+    def step(self) -> list[VideoFrame]:
         """Feed the decoder once and return the frames that came out."""
         if not self._queue:
             if self._groups and not self._drain_at_group_end and not self._at_end:
@@ -186,7 +186,7 @@ class Decoder:
             decoded = []
         return self._place(decoded)
 
-    def _drain(self) -> list[Frame]:
+    def _drain(self) -> list[VideoFrame]:
         try:
             decoded = self._codec.decode(None)
         except av.error.InvalidDataError:
@@ -200,8 +200,8 @@ class Decoder:
             self._drain_at_group_end = False
         return frames
 
-    def _place(self, decoded: list[av.VideoFrame]) -> list[Frame]:
-        frames: list[Frame] = []
+    def _place(self, decoded: list[av.VideoFrame]) -> list[VideoFrame]:
+        frames: list[VideoFrame] = []
         for image in decoded:
             pts = image.pts
             assert pts is not None
@@ -222,7 +222,7 @@ class Decoder:
                     self._groups.popleft()
         return frames
 
-    def _complete_group(self) -> list[Frame]:
+    def _complete_group(self) -> list[VideoFrame]:
         group = self._groups.popleft()
         filled = []
         for index, pts in group.missing():
@@ -235,12 +235,12 @@ class Decoder:
             filled.append(self._frame(index, pts, source))
         return filled
 
-    def _frame(self, index: int, pts: int, image: av.VideoFrame) -> Frame:
+    def _frame(self, index: int, pts: int, image: av.VideoFrame) -> VideoFrame:
         if self._timestamps is None:
             time = float(pts) * self._tb_num / self._tb_den
         else:
             time = float(self._timestamps[index])
-        return Frame(index, time, pts, image)
+        return VideoFrame(index, time, pts, image)
 
     def _load_group(self) -> None:
         packets = [self._next_keyframe] if self._next_keyframe else []
