@@ -625,9 +625,9 @@
 <h2 id="the-new-reader">The new reader<a class="headerlink" href="#the-new-reader" title="Permanent link">&para;</a></h2>
 <p><code>pupil_labs.video_reader</code> is a reader for MP4 files that seeks from the frame table the file already holds, so any frame of a long video is a fraction of a second away. It is indexed like a numpy array, as <code>docs/adr/0001-the-reader-is-indexed-like-a-numpy-array.md</code> records:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">pupil_labs.video_reader</span><span class="w"> </span><span class="kn">import</span> <span class="n">Reader</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pupil_labs.video_reader</span><span class="w"> </span><span class="kn">import</span> <span class="n">VideoReader</span>
 
-<span class="k">with</span> <span class="n">Reader</span><span class="p">(</span><span class="n">video_path</span><span class="p">)</span> <span class="k">as</span> <span class="n">video</span><span class="p">:</span>
+<span class="k">with</span> <span class="n">VideoReader</span><span class="p">(</span><span class="n">video_path</span><span class="p">)</span> <span class="k">as</span> <span class="n">video</span><span class="p">:</span>
     <span class="n">frame</span> <span class="o">=</span> <span class="n">video</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>  <span class="c1"># one frame: index, time, pts, bgr, rgb, gray</span>
     <span class="n">every_tenth</span> <span class="o">=</span> <span class="n">video</span><span class="p">[::</span><span class="mi">10</span><span class="p">]</span>  <span class="c1"># a Selection: nothing decoded yet</span>
     <span class="n">picked</span> <span class="o">=</span> <span class="n">video</span><span class="p">[[</span><span class="mi">5</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">5</span><span class="p">]]</span>  <span class="c1"># any order, repeats allowed</span>
