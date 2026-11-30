@@ -4,6 +4,8 @@ from os import PathLike
 
 import av
 import av.error
+import numpy as np
+import numpy.typing as npt
 from av.video.stream import VideoStream
 
 from pupil_labs.video_reader.frame import VideoFrame
@@ -73,6 +75,11 @@ class Decoder:
     def duration(self) -> float:
         assert self._stream.duration is not None
         return float(self._stream.duration * self._tb_num / self._tb_den)
+
+    def decode_times(self) -> npt.NDArray[np.float64]:
+        """Each frame's decode time in seconds, from the index FFmpeg built."""
+        dts = np.array([entry.timestamp for entry in self._entries], np.float64)
+        return dts * self._tb_num / self._tb_den
 
     def group_end(self, keyframe: int) -> int:
         following = self._entries.search_timestamp(

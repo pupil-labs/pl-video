@@ -1,3 +1,4 @@
+import os
 from collections.abc import Iterator
 from functools import cached_property
 from os import PathLike
@@ -91,6 +92,9 @@ class AudioReader:
     @cached_property
     def timestamps(self) -> npt.NDArray[np.float64]:
         """Each frame's pts in seconds."""
+        if not os.path.isfile(self._source):
+            pts = np.array([entry.timestamp for entry in self._entries], np.float64)
+            return pts * self._tb_num / self._tb_den
         times = shown_times(self._source, b"soun")
         if times is None or len(times) != len(self):
             return _read_timestamps(self._source, "audio")

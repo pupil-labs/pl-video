@@ -199,8 +199,9 @@ def test_a_fragmented_mp4_keeps_no_times_in_its_tables(tmp_path: Path) -> None:
 class _ServesRanges(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         data = Path(self.translate_path(self.path)).read_bytes()
-        first, last = self.headers["Range"].removeprefix("bytes=").split("-")
-        start, end = int(first), min(int(last), len(data) - 1)
+        ranged = self.headers.get("Range", "bytes=0-")
+        first, last = ranged.removeprefix("bytes=").split("-")
+        start, end = int(first), min(int(last or len(data)), len(data) - 1)
         self.send_response(206)
         self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
         self.send_header("Content-Length", str(end - start + 1))
@@ -217,11 +218,13 @@ def served_data() -> Iterator[str]:
         server.shutdown()
 
 
-def test_the_tables_are_read_over_http(served_data: str) -> None:
-    times = shown_times(f"{served_data}/{quote(VIDEO.name)}", b"vide")
+def test_a_url_has_the_timestamps_of_its_file(served_data: str) -> None:
+    file = DATA / "Neon Scene Camera - audio on.mp4"
+    url = f"{served_data}/{quote(file.name)}"
 
-    assert times is not None
-    assert times.tolist() == VideoReader(VIDEO).timestamps.tolist()
+    video, audio = VideoReader(file).timestamps, AudioReader(file).timestamps
+    assert VideoReader(url).timestamps.tolist() == video.tolist()
+    assert AudioReader(url).timestamps.tolist() == audio.tolist()
 
 
 def test_a_double_colon_in_a_path_is_part_of_its_name(tmp_path: Path) -> None:

@@ -89,7 +89,7 @@ with VideoReader(video_path) as video:
 
 It assumes closed keyframe groups, as Neon and Pupil Invisible write them: no frame refers to one before its group's keyframe. On an open-GOP file it returns wrong images for the frames that do.
 
-`video_path` can also be an `http://` or `https://` URL. `video.timestamps` then needs the `http` extra: `pip install "pupil-labs-video[http]"`.
+`video_path` can also be a URL that FFmpeg opens, such as `https://`. Its `timestamps` come from the index FFmpeg builds when it opens the file, which holds decode times. They equal the frames' times when the track has no composition offsets (`ctts`), as Neon and Pupil Invisible write it.
 
 `AudioReader` reads the audio stream the same way, by audio frame, as `docs/adr/0002-audio-is-indexed-by-frame.md` records. It assumes AAC as Neon and Pupil Invisible write it: no edit list and no perceptual noise substitution. With an edit list, it counts a priming packet that decodes to nothing as a frame; with noise substitution, a frame read after a seek has different noise from the same frame read in order.
 

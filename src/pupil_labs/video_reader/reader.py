@@ -1,3 +1,4 @@
+import os
 from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
 from itertools import chain
@@ -83,6 +84,9 @@ class VideoReader:
     @cached_property
     def timestamps(self) -> npt.NDArray[np.float64]:
         """Each frame's pts in seconds."""
+        if not os.path.isfile(self._source):
+            # Without composition offsets, as Neon writes it, decode times are pts.
+            return self._decoder.decode_times()
         times = shown_times(self._source, b"vide")
         if times is None or len(times) != self._length:
             return _read_timestamps(self._source, "video")

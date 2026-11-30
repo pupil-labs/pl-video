@@ -3,7 +3,6 @@ import struct
 from os import PathLike
 from typing import BinaryIO, Literal
 
-import fsspec  # type: ignore[import-untyped]
 import numpy as np
 import numpy.typing as npt
 
@@ -19,7 +18,7 @@ def shown_times(
     None when the track has an edit list or composition offsets, which make its
     shown times differ from its decode times.
     """
-    with _open(source) as file:
+    with open(source, "rb") as file:
         found = _track(file, handler)
         if found is None:
             return None
@@ -32,11 +31,11 @@ def shown_times(
 def frame_count(
     source: str | PathLike[str], kind: Literal["video", "audio"]
 ) -> int | None:
-    """How many frames the first video or audio track holds, read from the MP4's
-    sample table without decoding; None when it has no such track. A fragmented
+    """How many frames the first video or audio track of a local MP4 holds, read
+    from its sample table without decoding; None when it has no such track. A fragmented
     MP4 keeps its frames outside that table and counts 0. Raises ValueError when
     the file's tables can't be read."""
-    with _open(source) as file:
+    with open(source, "rb") as file:
         try:
             found = _track(file, b"vide" if kind == "video" else b"soun")
             if found is None:
@@ -63,16 +62,6 @@ def _track(file: BinaryIO, handler: bytes) -> tuple[_Boxes, _Boxes, _Boxes] | No
         stbl = dict(_boxes(file, dict(_boxes(file, mdia[b"minf"]))[b"stbl"]))
         return track, mdia, stbl
     return None
-
-
-def _open(source: str | PathLike[str]) -> BinaryIO:
-    # fsspec.open would take a "::" in a path or an IPv6 URL for a chain of filesystems.
-    if str(source).startswith(("http://", "https://")):
-        file: BinaryIO = fsspec.filesystem("http").open(
-            str(source), "rb", block_size=1 << 16
-        )
-        return file
-    return open(source, "rb")
 
 
 def _boxes(file: BinaryIO, span: _Span) -> list[tuple[bytes, _Span]]:
