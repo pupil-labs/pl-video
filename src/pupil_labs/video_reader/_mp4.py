@@ -3,7 +3,6 @@ import struct
 from os import PathLike
 from typing import BinaryIO, Literal
 
-import fsspec  # type: ignore[import-untyped]
 import numpy as np
 import numpy.typing as npt
 
@@ -11,16 +10,12 @@ type _Span = tuple[int, int]
 
 
 def shown_times(
-    source: str | PathLike[str], handler: bytes
+    source: str | PathLike[str], kind: Literal["video", "audio"]
 ) -> npt.NDArray[np.float64] | None:
-    """Each frame's shown time in seconds, from the tables of the first track
-    with this handler: `b"vide"` for video, `b"soun"` for audio.
-
-    None when the track has an edit list or composition offsets, which make its
-    shown times differ from its decode times.
-    """
-    with _open(source) as file:
-        found = _track(file, handler)
+    """None when an edit list or composition offsets make shown times differ from
+    decode times."""
+    with open(source, "rb") as file:
+        found = _track(file, kind)
         if found is None:
             return None
         track, mdia, stbl = found
@@ -32,13 +27,13 @@ def shown_times(
 def frame_count(
     source: str | PathLike[str], kind: Literal["video", "audio"]
 ) -> int | None:
-    """How many frames the first video or audio track holds, read from the MP4's
-    sample table without decoding; None when it has no such track. A fragmented
+    """How many frames the first video or audio track of a local MP4 holds, read
+    from its sample table without decoding; None when it has no such track. A fragmented
     MP4 keeps its frames outside that table and counts 0. Raises ValueError when
     the file's tables can't be read."""
-    with _open(source) as file:
+    with open(source, "rb") as file:
         try:
-            found = _track(file, b"vide" if kind == "video" else b"soun")
+            found = _track(file, kind)
             if found is None:
                 return None
             (count,) = struct.unpack(">I", _read(file, found[2][b"stsz"], 8, 4))
@@ -50,11 +45,13 @@ def frame_count(
 type _Boxes = dict[bytes, _Span]
 
 
-def _track(file: BinaryIO, handler: bytes) -> tuple[_Boxes, _Boxes, _Boxes] | None:
-    """The boxes of the first track with this handler: its trak, mdia and stbl."""
+def _track(
+    file: BinaryIO, kind: Literal["video", "audio"]
+) -> tuple[_Boxes, _Boxes, _Boxes] | None:
+    handler = b"vide" if kind == "video" else b"soun"
     moov = dict(_boxes(file, (0, file.seek(0, os.SEEK_END))))[b"moov"]
-    for kind, trak in _boxes(file, moov):
-        if kind != b"trak":
+    for box, trak in _boxes(file, moov):
+        if box != b"trak":
             continue
         track = dict(_boxes(file, trak))
         mdia = dict(_boxes(file, track[b"mdia"]))
@@ -63,16 +60,6 @@ def _track(file: BinaryIO, handler: bytes) -> tuple[_Boxes, _Boxes, _Boxes] | No
         stbl = dict(_boxes(file, dict(_boxes(file, mdia[b"minf"]))[b"stbl"]))
         return track, mdia, stbl
     return None
-
-
-def _open(source: str | PathLike[str]) -> BinaryIO:
-    # fsspec.open would take a "::" in a path or an IPv6 URL for a chain of filesystems.
-    if str(source).startswith(("http://", "https://")):
-        file: BinaryIO = fsspec.filesystem("http").open(
-            str(source), "rb", block_size=1 << 16
-        )
-        return file
-    return open(source, "rb")
 
 
 def _boxes(file: BinaryIO, span: _Span) -> list[tuple[bytes, _Span]]:

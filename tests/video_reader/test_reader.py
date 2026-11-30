@@ -190,48 +190,28 @@ def test_a_fragmented_mp4_keeps_no_times_in_its_tables(tmp_path: Path) -> None:
         frame = av.VideoFrame.from_ndarray(np.zeros((64, 64, 3), np.uint8), "bgr24")
         out.mux([*stream.encode(frame), *stream.encode()])
 
-    times = shown_times(path, b"vide")
+    times = shown_times(path, "video")
 
     assert times is not None
     assert len(times) == 0
 
 
-class _ServesRanges(SimpleHTTPRequestHandler):
-    def do_GET(self) -> None:
-        data = Path(self.translate_path(self.path)).read_bytes()
-        first, last = self.headers["Range"].removeprefix("bytes=").split("-")
-        start, end = int(first), min(int(last), len(data) - 1)
-        self.send_response(206)
-        self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
-        self.send_header("Content-Length", str(end - start + 1))
-        self.end_headers()
-        self.wfile.write(data[start : end + 1])
-
-
 @pytest.fixture
 def served_data() -> Iterator[str]:
-    handler = partial(_ServesRanges, directory=DATA)
+    handler = partial(SimpleHTTPRequestHandler, directory=DATA)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         yield f"http://127.0.0.1:{server.server_port}"
         server.shutdown()
 
 
-def test_the_tables_are_read_over_http(served_data: str) -> None:
-    times = shown_times(f"{served_data}/{quote(VIDEO.name)}", b"vide")
+def test_a_url_has_the_timestamps_of_its_file(served_data: str) -> None:
+    file = DATA / "Neon Scene Camera - audio on.mp4"
+    url = f"{served_data}/{quote(file.name)}"
 
-    assert times is not None
-    assert times.tolist() == VideoReader(VIDEO).timestamps.tolist()
-
-
-def test_a_double_colon_in_a_path_is_part_of_its_name(tmp_path: Path) -> None:
-    path = tmp_path / "trial::left.mp4"
-    path.symlink_to(VIDEO.resolve())
-
-    times = shown_times(path, b"vide")
-
-    assert times is not None
-    assert times.tolist() == VideoReader(VIDEO).timestamps.tolist()
+    video, audio = VideoReader(file).timestamps, AudioReader(file).timestamps
+    assert VideoReader(url).timestamps.tolist() == video.tolist()
+    assert AudioReader(url).timestamps.tolist() == audio.tolist()
 
 
 def test_a_decoder_seeks_again_for_a_frame_it_already_handed_out() -> None:

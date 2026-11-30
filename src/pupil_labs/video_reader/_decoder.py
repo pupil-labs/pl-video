@@ -4,22 +4,18 @@ from os import PathLike
 
 import av
 import av.error
+import numpy as np
+import numpy.typing as npt
 from av.video.stream import VideoStream
 
 from pupil_labs.video_reader.frame import VideoFrame
 
-# Frames this small decode too fast to keep more than four threads busy.
-_SMALL = 1_000_000
+ALL_THREADS = 0
+# Frames below a megapixel decode too fast to keep more threads busy.
+FEW_THREADS = 4
 
 
 class Decoder:
-    """Decodes one keyframe group at a time from its own open file.
-
-    A frame's index is the rank of its pts among the packets of its keyframe group,
-    counted from the group's keyframe. A frame the decoder drops is filled in with
-    the next frame of its group, or the previous one at the group's end.
-    """
-
     def __init__(
         self,
         path: str | PathLike[str],
@@ -28,8 +24,9 @@ class Decoder:
         self._container = av.open(path, "r")
         self._stream = self._container.streams.video[0]
         self._codec = self._stream.codec_context
+        self.big_frames = self._codec.width * self._codec.height >= 1_000_000
         if threads is None:
-            threads = 4 if self._codec.width * self._codec.height < _SMALL else 0
+            threads = ALL_THREADS if self.big_frames else FEW_THREADS
         self.threads = threads
         self._stream.thread_type = "FRAME"
         self._codec.thread_count = threads
@@ -74,6 +71,10 @@ class Decoder:
         assert self._stream.duration is not None
         return float(self._stream.duration * self._tb_num / self._tb_den)
 
+    def decode_times(self) -> npt.NDArray[np.float64]:
+        dts = np.array([entry.timestamp for entry in self._entries], np.float64)
+        return dts * self._tb_num / self._tb_den
+
     def group_end(self, keyframe: int) -> int:
         following = self._entries.search_timestamp(
             self._entries[keyframe].timestamp + 1, backward=False
@@ -98,10 +99,6 @@ class Decoder:
         )
 
     def collect(self, keyframe: int, targets: list[int]) -> dict[int, VideoFrame]:
-        """Decode the targets, all in the group that starts at `keyframe`.
-
-        Frames that come out past the last target are kept for the next call.
-        """
         wanted = set(targets)
         if not all(i in self._ahead or self.produces(i) for i in wanted):
             self.seek(keyframe)
@@ -126,7 +123,6 @@ class Decoder:
         return found
 
     def _unneeded_after(self, last: int) -> int | None:
-        """How many queued packets `last` does not need, if its group goes on."""
         for group in self._groups:
             if group.start <= last < group.stop - 1:
                 cutoff = group.pts[last - group.start]
@@ -140,11 +136,7 @@ class Decoder:
 
     def _stop(self) -> list[VideoFrame]:
         """Decode what was fed and drop the rest; the next frame needs a seek."""
-        try:
-            decoded = self._codec.decode(None)
-        except av.error.InvalidDataError:
-            decoded = []
-        frames = self._place(decoded)
+        frames = self._place(self._decode(None))
         self._codec.flush_buffers()
         self._queue.clear()
         self._slots.clear()
@@ -169,25 +161,21 @@ class Decoder:
         self._load_group()
 
     def step(self) -> list[VideoFrame]:
-        """Feed the decoder once and return the frames that came out."""
         if not self._queue:
             if self._groups and not self._drain_at_group_end and not self._at_end:
                 self._load_group()
                 return []
             return self._drain()
-        packet = self._queue.popleft()
+        return self._place(self._decode(self._queue.popleft()))
+
+    def _decode(self, packet: "av.Packet[VideoStream] | None") -> list[av.VideoFrame]:
         try:
-            decoded = self._codec.decode(packet)
+            return self._codec.decode(packet)
         except av.error.InvalidDataError:
-            decoded = []
-        return self._place(decoded)
+            return []
 
     def _drain(self) -> list[VideoFrame]:
-        try:
-            decoded = self._codec.decode(None)
-        except av.error.InvalidDataError:
-            decoded = []
-        frames = self._place(decoded)
+        frames = self._place(self._decode(None))
         while self._groups:
             frames += self._complete_group()
         self._codec.flush_buffers()
@@ -258,13 +246,6 @@ class Decoder:
 
 
 class _Group:
-    """A keyframe group's frames: which came out, and what fills the ones that did not.
-
-    A frame is kept only while a lower index in the group is still missing, as
-    the next frame of a dropped one, and so is the latest frame, for a dropped one
-    at the group's end.
-    """
-
     def __init__(self, start: int, pts: list[int]) -> None:
         self.start = start
         self.stop = start + len(pts)

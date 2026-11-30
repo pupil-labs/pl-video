@@ -1,3 +1,4 @@
+import os
 from collections.abc import Iterator
 from functools import cached_property
 from os import PathLike
@@ -23,11 +24,9 @@ from pupil_labs.video_reader.reader import (
 class AudioReader:
     """Frames of the first audio stream of an MP4 file, indexed like a numpy array.
 
-    `audio[i]` decodes one frame, after the one before it: frames overlap, so a
-    frame decoded alone would differ from the same frame read in order. Asking for
-    the frame after the last one continues without a seek. A slice, a Boolean mask
-    or an array of indices returns a `Selection`, which decodes nothing until a
-    frame is asked for.
+    `audio[i]` returns the samples reading in order gives; the frame after the last
+    one asked for continues without a seek. A slice, a Boolean mask or an array of
+    indices returns a `Selection`, which decodes nothing until a frame is asked for.
     """
 
     def __init__(self, source: str | PathLike[str]) -> None:
@@ -91,7 +90,10 @@ class AudioReader:
     @cached_property
     def timestamps(self) -> npt.NDArray[np.float64]:
         """Each frame's pts in seconds."""
-        times = shown_times(self._source, b"soun")
+        if not os.path.isfile(self._source):
+            pts = np.array([entry.timestamp for entry in self._entries], np.float64)
+            return pts * self._tb_num / self._tb_den
+        times = shown_times(self._source, "audio")
         if times is None or len(times) != len(self):
             return _read_timestamps(self._source, "audio")
         return times
