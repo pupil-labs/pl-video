@@ -4,8 +4,6 @@ from os import PathLike
 
 import av
 import av.error
-import numpy as np
-import numpy.typing as npt
 from av.video.stream import VideoStream
 
 from pupil_labs.video_reader.frame import VideoFrame
@@ -22,20 +20,19 @@ class Decoder:
         threads: int | None = None,
     ) -> None:
         self._container = av.open(path, "r")
-        self._stream = self._container.streams.video[0]
-        self._codec = self._stream.codec_context
+        self.stream = self._container.streams.video[0]
+        self._codec = self.stream.codec_context
         self.big_frames = self._codec.width * self._codec.height >= 1_000_000
         if threads is None:
             threads = ALL_THREADS if self.big_frames else FEW_THREADS
-        self.threads = threads
-        self._stream.thread_type = "FRAME"
+        self.stream.thread_type = "FRAME"
         self._codec.thread_count = threads
-        self._entries = self._stream.index_entries
-        tb = self._stream.time_base
+        self._entries = self.stream.index_entries
+        tb = self.stream.time_base
         assert tb is not None
         self._tb_num, self._tb_den = tb.numerator, tb.denominator
         self._packets: Iterator[av.Packet[VideoStream]] = self._container.demux(
-            self._stream
+            self.stream
         )
         self._next_keyframe: av.Packet[VideoStream] | None = None
         self._next_start = 0
@@ -62,24 +59,21 @@ class Decoder:
 
     @property
     def average_rate(self) -> float:
-        rate = self._stream.average_rate
+        rate = self.stream.average_rate
         assert rate is not None
         return float(rate)
 
     @property
     def duration(self) -> float:
-        assert self._stream.duration is not None
-        return float(self._stream.duration * self._tb_num / self._tb_den)
+        assert self.stream.duration is not None
+        return float(self.stream.duration * self._tb_num / self._tb_den)
 
-    def decode_times(self) -> npt.NDArray[np.float64]:
-        dts = np.array([entry.timestamp for entry in self._entries], np.float64)
-        return dts * self._tb_num / self._tb_den
-
-    def group_end(self, keyframe: int) -> int:
+    def group_of(self, index: int) -> tuple[int, int]:
+        start = self.keyframe_before(index)
         following = self._entries.search_timestamp(
-            self._entries[keyframe].timestamp + 1, backward=False
+            self._entries[start].timestamp + 1, backward=False
         )
-        return len(self._entries) if following < 0 else following
+        return start, len(self._entries) if following < 0 else following
 
     def keyframe_before(self, index: int) -> int:
         return self._entries.search_timestamp(
@@ -147,9 +141,9 @@ class Decoder:
     def seek(self, keyframe: int) -> None:
         # MP4 seeks by presentation time, which a keyframe has at or after its dts.
         self._container.seek(
-            self._entries[keyframe].timestamp, stream=self._stream, backward=False
+            self._entries[keyframe].timestamp, stream=self.stream, backward=False
         )
-        self._packets = self._container.demux(self._stream)
+        self._packets = self._container.demux(self.stream)
         self._next_keyframe = None
         self._next_start = keyframe
         self._at_end = False

@@ -4,7 +4,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from queue import LifoQueue
 from typing import NamedTuple
 
-from pupil_labs.video_reader._decoder import FEW_THREADS, Decoder
+from pupil_labs.video_reader._decoder import ALL_THREADS, FEW_THREADS, Decoder
 from pupil_labs.video_reader.frame import VideoFrame
 
 
@@ -14,25 +14,28 @@ class Job(NamedTuple):
 
 
 WORKERS = 4
-DEFAULT_THREADS = None
 
 
 def frames_in_order(
     decoder: Decoder,
-    open_decoder: Callable[[int | None], Decoder],
+    open_decoder: Callable[[int], Decoder],
     jobs: Iterator[Job],
-    group_length: int,
 ) -> Iterator[VideoFrame]:
+    upcoming = next(jobs, None)
+    if upcoming is None:
+        return
+    start, stop = decoder.group_of(upcoming.keyframe)
+    group_length = stop - start
     big_frames = decoder.big_frames
     # Two keyframe groups of big frames take too much memory.
     budget = (1 if big_frames else 2) * group_length
-    idle: dict[int | None, LifoQueue[Decoder]] = {
-        DEFAULT_THREADS: LifoQueue(),
+    idle: dict[int, LifoQueue[Decoder]] = {
+        ALL_THREADS: LifoQueue(),
         FEW_THREADS: LifoQueue(),
     }
 
     def collect(
-        threads: int | None, keyframe: int, targets: list[int]
+        threads: int, keyframe: int, targets: list[int]
     ) -> dict[int, VideoFrame]:
         decoders = idle[threads]
         worker = open_decoder(threads) if decoders.empty() else decoders.get()
@@ -42,7 +45,6 @@ def frames_in_order(
             decoders.put(worker)
 
     pending: deque[tuple[Job, Future[dict[int, VideoFrame]] | None]] = deque()
-    upcoming = next(jobs, None)
     previous: int | None = None
     in_flight = 0
 
@@ -50,7 +52,7 @@ def frames_in_order(
         nonlocal upcoming, previous, in_flight
         while upcoming is not None and (
             not pending
-            or (len(pending) < WORKERS and in_flight + len(upcoming[1]) <= budget)
+            or (len(pending) < WORKERS and in_flight + len(upcoming.targets) <= budget)
         ):
             keyframe, targets = upcoming
             dense = 2 * len(targets) >= group_length
@@ -59,7 +61,7 @@ def frames_in_order(
             if in_caller:
                 future = None
             else:
-                threads = DEFAULT_THREADS if dense else FEW_THREADS
+                threads = ALL_THREADS if dense and big_frames else FEW_THREADS
                 future = pool.submit(collect, threads, keyframe, targets)
             pending.append((upcoming, future))
             previous = keyframe

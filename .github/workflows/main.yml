@@ -27,10 +27,6 @@ jobs:
 
   tests-and-type-check:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.13"]
-      fail-fast: false
     defaults:
       run:
         shell: bash
@@ -41,8 +37,6 @@ jobs:
           lfs: "true"
       - name: Set up the environment
         uses: ./.github/actions/setup-python-env
-        with:
-          python-version: ${{ matrix.python-version }}
 
       - name: Run tests
         run: uv run python -m pytest tests --cov --cov-config=pyproject.toml --cov-report=html

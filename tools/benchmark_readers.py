@@ -42,33 +42,17 @@ SLACK = 1.1
 PAIN_LIMIT = 0.5
 
 
-def indices(scenario: str, length: int, long: bool) -> list[int]:
-    if scenario == "sequential":
-        return list(range(LONG_SEQUENTIAL if long else length))
-    if scenario == "sparse":
-        return list(range(0, length, 100))
-    if scenario == "random":
-        rng = np.random.default_rng(SEED)
-        return [int(i) for i in rng.choice(length, RANDOM_COUNT, replace=False)]
-    if scenario == "reverse":
-        return list(
-            range(length - 1, length - 1 - LONG_REVERSE, -1)
-            if long
-            else range(length - 1, -1, -1)
-        )
-    return [{"first": 0, "center": length // 2, "last": length - 1}[scenario]]
-
-
-def lazy_key(
-    scenario: str, picked: list[int], long: bool
-) -> slice | npt.NDArray[np.int64]:
+def key(scenario: str, length: int, long: bool) -> slice | list[int] | npt.NDArray[Any]:
     if scenario == "sequential":
         return slice(LONG_SEQUENTIAL) if long else slice(None)
     if scenario == "sparse":
         return slice(None, None, 100)
+    if scenario == "random":
+        rng = np.random.default_rng(SEED)
+        return rng.choice(length, RANDOM_COUNT, replace=False)
     if scenario == "reverse":
         return slice(-1, -1 - LONG_REVERSE, -1) if long else slice(None, None, -1)
-    return np.array(picked)
+    return [{"first": 0, "center": length // 2, "last": length - 1}[scenario]]
 
 
 def run_child(reader_name: str, scenario: str, video: str) -> None:
@@ -78,14 +62,15 @@ def run_child(reader_name: str, scenario: str, video: str) -> None:
         streams = container.streams
         audio = reader_name.endswith("audio")
         length = (streams.audio[0] if audio else streams.video[0]).frames
-    picked = indices(scenario, length, long)
+    scenario_key = key(scenario, length, long)
+    picked: list[int] = np.arange(length)[scenario_key].tolist()
     open_reader = opener(reader_name)
     start = time.perf_counter()
     reader = open_reader(path)
     if scenario not in SINGLE:
         start = time.perf_counter()
     if reader_name == "new lazy":
-        selection = reader[lazy_key(scenario, picked, long)]
+        selection = reader[scenario_key]
         for frame, expected in zip(selection, picked, strict=True):
             assert frame.index == expected
             frame.bgr  # noqa: B018

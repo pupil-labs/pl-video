@@ -1,7 +1,7 @@
 import os
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
-from itertools import chain
 from os import PathLike
 from types import EllipsisType, TracebackType
 from typing import Any, Literal, Self, overload
@@ -9,6 +9,8 @@ from typing import Any, Literal, Self, overload
 import av
 import numpy as np
 import numpy.typing as npt
+from av.audio.stream import AudioStream
+from av.video.stream import VideoStream
 
 from pupil_labs.video_reader._decoder import Decoder
 from pupil_labs.video_reader._mp4 import shown_times
@@ -25,7 +27,45 @@ type SelectionKey = (
 )
 
 
-class VideoReader:
+class _Reader[F](ABC):
+    @abstractmethod
+    def __len__(self) -> int: ...
+
+    @abstractmethod
+    def close(self) -> None: ...
+
+    @abstractmethod
+    def _frame(self, index: int) -> F: ...
+
+    @abstractmethod
+    def _frames(self, indices: list[int]) -> Iterator[F]: ...
+
+    @overload
+    def __getitem__(self, key: FrameKey) -> F: ...
+    @overload
+    def __getitem__(self, key: SelectionKey) -> "Selection[F]": ...
+    def __getitem__(self, key: FrameKey | SelectionKey) -> "F | Selection[F]":
+        selected = _select(len(self), key)
+        if isinstance(selected, int):
+            return self._frame(selected)
+        return Selection(self._frame, self._frames, selected)
+
+    def __iter__(self) -> Iterator[F]:
+        return iter(self[:])
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+
+class VideoReader(_Reader[VideoFrame]):
     """Frames of the first video stream of an MP4 file, indexed like a numpy array.
 
     `reader[i]` decodes one frame. A slice, a Boolean mask or an array of indices
@@ -45,32 +85,6 @@ class VideoReader:
     def __len__(self) -> int:
         return self._length
 
-    @overload
-    def __getitem__(self, key: FrameKey) -> VideoFrame: ...
-    @overload
-    def __getitem__(self, key: SelectionKey) -> "Selection[VideoFrame]": ...
-    def __getitem__(
-        self, key: FrameKey | SelectionKey
-    ) -> "VideoFrame | Selection[VideoFrame]":
-        selected = _select(self._length, key)
-        if isinstance(selected, int):
-            return self._frame(selected)
-        return Selection(self._frame, self._frames, selected)
-
-    def __iter__(self) -> Iterator[VideoFrame]:
-        return iter(self[:])
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        self.close()
-
     def close(self) -> None:
         self._cache.clear()
         self._decoder.close()
@@ -86,13 +100,7 @@ class VideoReader:
     @cached_property
     def timestamps(self) -> npt.NDArray[np.float64]:
         """Each frame's pts in seconds."""
-        if not os.path.isfile(self._source):
-            # Without composition offsets, as Neon writes it, decode times are pts.
-            return self._decoder.decode_times()
-        times = shown_times(self._source, "video")
-        if times is None or len(times) != self._length:
-            return _read_timestamps(self._source, "video")
-        return times
+        return _timestamps(self._source, "video", self._decoder.stream)
 
     @property
     def rate(self) -> float:
@@ -112,8 +120,7 @@ class VideoReader:
         decoder = self._decoder
         start, stop = self._cached_group
         if not start <= index < stop:
-            start = decoder.keyframe_before(index)
-            stop = decoder.group_end(start)
+            start, stop = decoder.group_of(index)
             self._cache = {i: f for i, f in self._cache.items() if start <= i < stop}
             self._cached_group = start, stop
         stepping_back = 0 < previous - index < stop - start
@@ -128,16 +135,10 @@ class VideoReader:
         return frame
 
     def _frames(self, indices: list[int]) -> Iterator[VideoFrame]:
-        jobs = self._jobs(indices)
-        first = next(jobs, None)
-        if first is None:
-            return
-        keyframe = first[0]
-        yield from frames_in_order(
+        return frames_in_order(
             self._decoder,
             lambda threads: Decoder(self._source, threads),
-            chain([first], jobs),
-            self._decoder.group_end(keyframe) - keyframe,
+            self._jobs(indices),
         )
 
     def _jobs(self, indices: list[int]) -> Iterator[Job]:
@@ -148,8 +149,7 @@ class VideoReader:
                 if targets:
                     yield Job(start, targets)
                     targets = []
-                start = self._decoder.keyframe_before(index)
-                stop = self._decoder.group_end(start)
+                start, stop = self._decoder.group_of(index)
             targets.append(index)
         if targets:
             yield Job(start, targets)
@@ -216,7 +216,24 @@ def _select(length: int, key: FrameKey | SelectionKey) -> int | npt.NDArray[np.i
     array = np.asarray(key)
     if array.dtype == np.bool_:
         return np.flatnonzero(array)
-    return array.astype(np.intp) % length
+    return array.astype(np.intp, copy=False) % length
+
+
+def _timestamps(
+    source: str | PathLike[str],
+    kind: Literal["video", "audio"],
+    stream: VideoStream | AudioStream,
+) -> npt.NDArray[np.float64]:
+    entries = stream.index_entries
+    if not os.path.isfile(source):
+        # Without composition offsets, as Neon writes it, decode times are pts.
+        assert stream.time_base is not None
+        dts = np.array([entry.timestamp for entry in entries], np.float64)
+        return dts * stream.time_base.numerator / stream.time_base.denominator
+    times = shown_times(source, kind)
+    if times is None or len(times) != len(entries):
+        return _read_timestamps(source, kind)
+    return times
 
 
 def _read_timestamps(
