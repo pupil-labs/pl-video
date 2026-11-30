@@ -29,7 +29,9 @@ class VideoReader:
     """Frames of the first video stream of an MP4 file, indexed like a numpy array.
 
     `reader[i]` decodes one frame. A slice, a Boolean mask or an array of indices
-    returns a `Selection`, which decodes nothing until a frame is asked for.
+    returns a `Selection`, which decodes nothing until a frame is asked for. A frame
+    the decoder drops is filled in with the next frame of its keyframe group, or the
+    previous one at the group's end.
     """
 
     def __init__(self, source: str | PathLike[str]) -> None:
@@ -87,7 +89,7 @@ class VideoReader:
         if not os.path.isfile(self._source):
             # Without composition offsets, as Neon writes it, decode times are pts.
             return self._decoder.decode_times()
-        times = shown_times(self._source, b"vide")
+        times = shown_times(self._source, "video")
         if times is None or len(times) != self._length:
             return _read_timestamps(self._source, "video")
         return times
@@ -114,8 +116,8 @@ class VideoReader:
             stop = decoder.group_end(start)
             self._cache = {i: f for i, f in self._cache.items() if start <= i < stop}
             self._cached_group = start, stop
-        # Earlier frames of the group are kept only for a caller stepping backwards.
-        keep_from = start if 0 < previous - index < stop - start else index
+        stepping_back = 0 < previous - index < stop - start
+        keep_from = start if stepping_back else index
         if not decoder.produces(index):
             decoder.seek(start)
         while frame is None:
@@ -144,13 +146,13 @@ class VideoReader:
         for index in indices:
             if not start <= index < stop:
                 if targets:
-                    yield start, targets
+                    yield Job(start, targets)
                     targets = []
                 start = self._decoder.keyframe_before(index)
                 stop = self._decoder.group_end(start)
             targets.append(index)
         if targets:
-            yield start, targets
+            yield Job(start, targets)
 
 
 class Selection[T](Sequence[T]):

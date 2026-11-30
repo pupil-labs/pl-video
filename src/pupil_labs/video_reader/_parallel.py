@@ -2,17 +2,19 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from queue import LifoQueue
+from typing import NamedTuple
 
-from pupil_labs.video_reader._decoder import Decoder
+from pupil_labs.video_reader._decoder import FEW_THREADS, Decoder
 from pupil_labs.video_reader.frame import VideoFrame
 
-type Job = tuple[int, list[int]]
-"A keyframe and the frames to take from its group, in the order asked for."
+
+class Job(NamedTuple):
+    keyframe: int
+    targets: list[int]
+
 
 WORKERS = 4
 DEFAULT_THREADS = None
-ALL_THREADS = 0
-FEW_THREADS = 4
 
 
 def frames_in_order(
@@ -21,19 +23,8 @@ def frames_in_order(
     jobs: Iterator[Job],
     group_length: int,
 ) -> Iterator[VideoFrame]:
-    """Yield the jobs' frames in order, decoding up to two groups' frames ahead.
-
-    Only one group's when `decoder` decodes with all threads, as it does for
-    frames big enough that two groups of them take too much memory.
-
-    A job runs on a decoder of its own, up to four at once, while the caller takes
-    the frames before it. One that takes a few frames gets a decoder with four
-    threads, which loses less of its threads to a seek. The first job runs on
-    `decoder` in the caller's thread, and so does one that takes most of a group
-    before the previous job's when `decoder` decodes with all threads: such a
-    group keeps every core busy on its own.
-    """
-    big_frames = decoder.threads == ALL_THREADS
+    big_frames = decoder.big_frames
+    # Two keyframe groups of big frames take too much memory.
     budget = (1 if big_frames else 2) * group_length
     idle: dict[int | None, LifoQueue[Decoder]] = {
         DEFAULT_THREADS: LifoQueue(),
@@ -63,7 +54,9 @@ def frames_in_order(
         ):
             keyframe, targets = upcoming
             dense = 2 * len(targets) >= group_length
-            if previous is None or (dense and big_frames and keyframe < previous):
+            stepping_back = previous is not None and keyframe < previous
+            in_caller = previous is None or (dense and big_frames and stepping_back)
+            if in_caller:
                 future = None
             else:
                 threads = DEFAULT_THREADS if dense else FEW_THREADS

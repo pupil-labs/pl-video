@@ -94,7 +94,7 @@ def run_child(reader_name: str, scenario: str, video: str) -> None:
             reader[i].av_frame.to_ndarray()
     elif reader_name == "new audio":
         for i in picked:
-            reader[i].samples  # noqa: B018
+            reader[i]
     else:
         for i in picked:
             reader[i].bgr  # noqa: B018
@@ -104,7 +104,8 @@ def run_child(reader_name: str, scenario: str, video: str) -> None:
 
 
 def opener(reader_name: str) -> Callable[[Path], Any]:
-    """The reader's constructor, imported before the timer starts."""
+    """Imports only this reader, so the other reader's modules stay out of its peak
+    memory."""
     if reader_name.startswith("pl-video"):
         from pupil_labs.video import Reader as OldReader  # noqa: PLC0415
 
