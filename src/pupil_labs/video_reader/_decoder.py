@@ -4,8 +4,6 @@ from os import PathLike
 
 import av
 import av.error
-import numpy as np
-import numpy.typing as npt
 from av.video.stream import VideoStream
 
 from pupil_labs.video_reader.frame import VideoFrame
@@ -25,10 +23,8 @@ class Decoder:
     def __init__(
         self,
         path: str | PathLike[str],
-        timestamps: npt.NDArray[np.float64] | None = None,
         threads: int | None = None,
     ) -> None:
-        self._timestamps = timestamps
         self._container = av.open(path, "r")
         self._stream = self._container.streams.video[0]
         self._codec = self._stream.codec_context
@@ -236,10 +232,7 @@ class Decoder:
         return filled
 
     def _frame(self, index: int, pts: int, image: av.VideoFrame) -> VideoFrame:
-        if self._timestamps is None:
-            time = float(pts) * self._tb_num / self._tb_den
-        else:
-            time = float(self._timestamps[index])
+        time = float(pts) * self._tb_num / self._tb_den
         return VideoFrame(index, time, pts, image)
 
     def _load_group(self) -> None:

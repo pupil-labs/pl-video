@@ -12,7 +12,13 @@ import av
 import numpy as np
 import pytest
 
-from pupil_labs.video_reader import Selection, VideoFrame, VideoReader
+from pupil_labs.video_reader import (
+    AudioReader,
+    Selection,
+    VideoFrame,
+    VideoReader,
+    frame_count,
+)
 from pupil_labs.video_reader._decoder import Decoder
 from pupil_labs.video_reader._mp4 import shown_times
 
@@ -228,17 +234,6 @@ def test_a_double_colon_in_a_path_is_part_of_its_name(tmp_path: Path) -> None:
     assert times.tolist() == VideoReader(VIDEO).timestamps.tolist()
 
 
-def test_passed_timestamps_become_the_frames_times() -> None:
-    timestamps = np.arange(LENGTH) * 0.5 + 100
-    reader = VideoReader(VIDEO, timestamps=timestamps)
-
-    assert reader[7].time == 103.5
-    assert [frame.time for frame in reader[-2:]] == timestamps[-2:].tolist()
-    assert reader.duration == pytest.approx(LENGTH * 0.5)
-    with pytest.raises(ValueError, match="174 timestamps for 175 frames"):
-        VideoReader(VIDEO, timestamps=timestamps[1:])
-
-
 def test_a_decoder_seeks_again_for_a_frame_it_already_handed_out() -> None:
     decoder = Decoder(DATA / "out_of_order_pts.mp4")
     decoder.collect(2000, [2330])
@@ -246,3 +241,26 @@ def test_a_decoder_seeks_again_for_a_frame_it_already_handed_out() -> None:
     frames = decoder.collect(2000, [2329, 2330])
 
     assert sorted(frames) == [2329, 2330]
+
+
+@pytest.mark.parametrize(
+    "name", sorted(str(p.relative_to(DATA)) for p in DATA.glob("**/*.mp4"))
+)
+def test_frame_count_reads_the_tables(name: str) -> None:
+    path = DATA / name
+    with av.open(path) as container:
+        has_audio = bool(container.streams.audio)
+
+    assert frame_count(path, "video") == len(VideoReader(path))
+    if has_audio:
+        assert frame_count(path, "audio") == len(AudioReader(path))
+    else:
+        assert frame_count(path, "audio") is None
+
+
+def test_frame_count_of_a_cut_short_mp4_raises(tmp_path: Path) -> None:
+    path = tmp_path / "cut.mp4"
+    path.write_bytes(VIDEO.read_bytes()[:24])
+
+    with pytest.raises(ValueError, match="unreadable MP4 tables"):
+        frame_count(path, "video")
