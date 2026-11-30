@@ -92,7 +92,7 @@ def test_an_integer_returns_the_frame_at_that_position(reader: VideoReader) -> N
     assert reader[3].index == 3
     assert reader[np.int64(-1)].index == LENGTH - 1
     assert_type(reader[np.int64(3)], VideoFrame)
-    assert_type(reader[np.arange(3)], Selection)
+    assert_type(reader[np.arange(3)], Selection[VideoFrame])
 
 
 def test_a_selection_of_a_selection_counts_from_the_selection(
@@ -184,7 +184,7 @@ def test_a_fragmented_mp4_keeps_no_times_in_its_tables(tmp_path: Path) -> None:
         frame = av.VideoFrame.from_ndarray(np.zeros((64, 64, 3), np.uint8), "bgr24")
         out.mux([*stream.encode(frame), *stream.encode()])
 
-    times = shown_times(path)
+    times = shown_times(path, b"vide")
 
     assert times is not None
     assert len(times) == 0
@@ -212,7 +212,7 @@ def served_data() -> Iterator[str]:
 
 
 def test_the_tables_are_read_over_http(served_data: str) -> None:
-    times = shown_times(f"{served_data}/{quote(VIDEO.name)}")
+    times = shown_times(f"{served_data}/{quote(VIDEO.name)}", b"vide")
 
     assert times is not None
     assert times.tolist() == VideoReader(VIDEO).timestamps.tolist()
@@ -222,7 +222,7 @@ def test_a_double_colon_in_a_path_is_part_of_its_name(tmp_path: Path) -> None:
     path = tmp_path / "trial::left.mp4"
     path.symlink_to(VIDEO.resolve())
 
-    times = shown_times(path)
+    times = shown_times(path, b"vide")
 
     assert times is not None
     assert times.tolist() == VideoReader(VIDEO).timestamps.tolist()

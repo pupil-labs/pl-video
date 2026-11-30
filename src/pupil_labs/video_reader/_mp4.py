@@ -10,8 +10,11 @@ import numpy.typing as npt
 type _Span = tuple[int, int]
 
 
-def shown_times(source: str | PathLike[str]) -> npt.NDArray[np.float64] | None:
-    """Each frame's shown time in seconds, from the first video track's tables.
+def shown_times(
+    source: str | PathLike[str], handler: bytes
+) -> npt.NDArray[np.float64] | None:
+    """Each frame's shown time in seconds, from the tables of the first track
+    with this handler: `b"vide"` for video, `b"soun"` for audio.
 
     None when the track has an edit list or composition offsets, which make its
     shown times differ from its decode times.
@@ -23,7 +26,7 @@ def shown_times(source: str | PathLike[str]) -> npt.NDArray[np.float64] | None:
                 continue
             track = dict(_boxes(file, trak))
             mdia = dict(_boxes(file, track[b"mdia"]))
-            if _read(file, mdia[b"hdlr"], 8, 4) != b"vide":
+            if _read(file, mdia[b"hdlr"], 8, 4) != handler:
                 continue
             stbl = dict(_boxes(file, dict(_boxes(file, mdia[b"minf"]))[b"stbl"]))
             if b"edts" in track or b"ctts" in stbl:

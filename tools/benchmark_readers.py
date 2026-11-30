@@ -1,4 +1,7 @@
-"""Time pl-video's reader against pupil_labs.video_reader on the benchmark videos.
+"""Time pl-video's readers against pupil_labs.video_reader's on the benchmark videos.
+
+The audio readers run on the scene videos, which have an audio stream; their
+scenarios pick audio frames.
 
 Each scenario x video x reader runs in a fresh process, five times; the median
 time and the highest peak memory are reported, then the checks.
@@ -11,8 +14,10 @@ import statistics
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import av
 import numpy as np
@@ -27,7 +32,8 @@ VIDEOS = {
 }
 SCENARIOS = ["sequential", "sparse", "random", "reverse", "first", "center", "last"]
 SINGLE = {"first", "center", "last"}
-READERS = ["pl-video", "new", "new lazy"]
+READERS = ["pl-video", "new", "new lazy", "pl-video audio", "new audio"]
+WITH_AUDIO = {"scene short", "scene long"}
 LONG_SEQUENTIAL = 10_000
 LONG_REVERSE = 2_000
 RANDOM_COUNT = 200
@@ -69,35 +75,49 @@ def run_child(reader_name: str, scenario: str, video: str) -> None:
     path = VIDEOS[video]
     long = video.endswith("long")
     with av.open(path) as container:
-        length = container.streams.video[0].frames
+        streams = container.streams
+        audio = reader_name.endswith("audio")
+        length = (streams.audio[0] if audio else streams.video[0]).frames
     picked = indices(scenario, length, long)
-    if reader_name == "pl-video":
-        from pupil_labs.video import Reader as OldReader  # noqa: PLC0415
-
+    open_reader = opener(reader_name)
+    start = time.perf_counter()
+    reader = open_reader(path)
+    if scenario not in SINGLE:
         start = time.perf_counter()
-        old = OldReader(path)
-        if scenario not in SINGLE:
-            start = time.perf_counter()
+    if reader_name == "new lazy":
+        selection = reader[lazy_key(scenario, picked, long)]
+        for frame, expected in zip(selection, picked, strict=True):
+            assert frame.index == expected
+            frame.bgr  # noqa: B018
+    elif reader_name == "pl-video audio":
         for i in picked:
-            old[i].bgr  # noqa: B018
+            reader[i].av_frame.to_ndarray()
+    elif reader_name == "new audio":
+        for i in picked:
+            reader[i].samples  # noqa: B018
     else:
-        from pupil_labs.video_reader import VideoReader  # noqa: PLC0415
-
-        start = time.perf_counter()
-        reader = VideoReader(path)
-        if scenario not in SINGLE:
-            start = time.perf_counter()
-        if reader_name == "new lazy":
-            selection = reader[lazy_key(scenario, picked, long)]
-            for frame, expected in zip(selection, picked, strict=True):
-                assert frame.index == expected
-                frame.bgr  # noqa: B018
-        else:
-            for i in picked:
-                reader[i].bgr  # noqa: B018
+        for i in picked:
+            reader[i].bgr  # noqa: B018
     seconds = time.perf_counter() - start
     peak_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     print(json.dumps({"seconds": seconds, "peak_mb": peak_mb}))
+
+
+def opener(reader_name: str) -> Callable[[Path], Any]:
+    """The reader's constructor, imported before the timer starts."""
+    if reader_name.startswith("pl-video"):
+        from pupil_labs.video import Reader as OldReader  # noqa: PLC0415
+
+        if reader_name.endswith("audio"):
+            return lambda path: OldReader(path, "audio")
+        return OldReader
+    if reader_name == "new audio":
+        from pupil_labs.video_reader import AudioReader  # noqa: PLC0415
+
+        return AudioReader
+    from pupil_labs.video_reader import VideoReader  # noqa: PLC0415
+
+    return VideoReader
 
 
 @dataclass
@@ -160,7 +180,10 @@ def main() -> None:
         warm(VIDEOS[video])
         for scenario in args.scenario:
             readers = [
-                r for r in args.reader if r != "new lazy" or scenario not in SINGLE
+                r
+                for r in args.reader
+                if (r != "new lazy" or scenario not in SINGLE)
+                and (not r.endswith("audio") or video in WITH_AUDIO)
             ]
             cells = measure(readers, scenario, video, args.runs)
             row = f"{scenario:<11}{video:<12}"
@@ -181,17 +204,21 @@ def main() -> None:
 def check(scenario: str, video: str, cells: dict[str, Cell]) -> list[str]:
     failures = []
     where = f"{scenario}, {video}"
-    old, new, lazy = cells.get("pl-video"), cells.get("new"), cells.get("new lazy")
-    if old and new:
-        if new.seconds > SLACK * old.seconds:
-            failures.append(
-                f"FAIL time: {where}: {new.seconds:.3f} s"
-                f" > {SLACK} x {old.seconds:.3f} s"
-            )
-        if new.peak_mb > old.peak_mb:
-            failures.append(
-                f"FAIL memory: {where}: {new.peak_mb:.0f} MB > {old.peak_mb:.0f} MB"
-            )
+    new, lazy = cells.get("new"), cells.get("new lazy")
+    for old_name, new_name in [("pl-video", "new"), ("pl-video audio", "new audio")]:
+        before, after = cells.get(old_name), cells.get(new_name)
+        if before and after:
+            at = f"{where}, {new_name}"
+            if after.seconds > SLACK * before.seconds:
+                failures.append(
+                    f"FAIL time: {at}: {after.seconds:.3f} s"
+                    f" > {SLACK} x {before.seconds:.3f} s"
+                )
+            if after.peak_mb > before.peak_mb:
+                failures.append(
+                    f"FAIL memory: {at}: {after.peak_mb:.0f} MB"
+                    f" > {before.peak_mb:.0f} MB"
+                )
     if (
         new
         and scenario in {"center", "last"}

@@ -1,4 +1,8 @@
-"""Compare every frame of pl-video's reader and pupil_labs.video_reader.
+"""Compare every frame of pl-video's readers and pupil_labs.video_reader's.
+
+Video frames are compared in order; audio frames in order and, from the new
+reader, also in a shuffled order against pl-video's in order, all four fields:
+every frame, or 10,000 random ones on a long video.
 
 Prints each mismatch by video, field and frames, and exits 1 if there is any.
 """
@@ -14,7 +18,7 @@ import av
 import numpy as np
 
 from pupil_labs.video import Reader as OldReader
-from pupil_labs.video_reader import VideoReader
+from pupil_labs.video_reader import AudioReader, VideoReader
 
 TEST_DATA = Path(__file__).parent.parent / "tests/data"
 RECORDINGS = Path("/mnt/data/recordings")
@@ -30,6 +34,15 @@ VIDEOS = [
     *sorted(TEST_DATA.glob("multi-part/*.mp4")),
 ]
 FIELDS = ["length", "index", "time", "pts", "bgr", "rgb", "gray"]
+AUDIO_FIELDS = [
+    "audio length",
+    "audio index",
+    "audio time",
+    "audio pts",
+    "audio samples",
+]
+SHUFFLED = "audio, shuffled"
+SHUFFLED_COUNT = 10_000
 
 
 def compare(path: Path) -> dict[str, list[int]]:
@@ -46,7 +59,37 @@ def compare(path: Path) -> dict[str, list[int]]:
         for field in ("bgr", "rgb", "gray"):
             if not np.array_equal(getattr(a, field), getattr(b, field)):
                 mismatches[field].append(position)
+    with av.open(path) as container:
+        has_audio = bool(container.streams.audio)
+    if has_audio:
+        mismatches |= compare_audio(path)
     return {field: frames for field, frames in mismatches.items() if frames}
+
+
+def compare_audio(path: Path) -> dict[str, list[int]]:
+    old, new = OldReader(path, "audio"), AudioReader(path)
+    mismatches: dict[str, list[int]] = {f: [] for f in [*AUDIO_FIELDS, SHUFFLED]}
+    if len(old) != len(new):
+        mismatches["audio length"].append(len(new))
+    expected = []
+    for position, (a, b) in enumerate(zip(old, new, strict=False)):
+        for field in ("index", "time", "pts"):
+            if getattr(a, field) != getattr(b, field):
+                mismatches[f"audio {field}"].append(position)
+        samples = a.av_frame.to_ndarray()
+        expected.append((a.index, a.time, a.pts, samples))
+        if not np.array_equal(samples, b.samples):
+            mismatches["audio samples"].append(position)
+    rng = np.random.default_rng(0)
+    order = rng.permutation(len(expected))[:SHUFFLED_COUNT]
+    for index, frame in zip(order, new[order], strict=True):
+        *fields, samples = expected[index]
+        if fields != [frame.index, frame.time, frame.pts] or not np.array_equal(
+            samples, frame.samples
+        ):
+            mismatches[SHUFFLED].append(int(index))
+    mismatches[SHUFFLED].sort()
+    return mismatches
 
 
 def spans(frames: list[int]) -> Iterator[str]:

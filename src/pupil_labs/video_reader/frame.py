@@ -32,3 +32,18 @@ class VideoFrame:
         plane = self._image.planes[0]
         rows = np.frombuffer(plane, np.uint8).reshape(-1, plane.line_size)
         return rows[: plane.height, : plane.width].copy()
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class AudioFrame:
+    index: int
+    "Position of the frame in the audio stream."
+
+    time: float
+    "`pts` in seconds."
+
+    pts: int
+    "Presentation timestamp in the stream's time base."
+
+    samples: npt.NDArray[np.float32] = field(repr=False)
+    "Each channel's samples as the decoder gives them, shaped (channels, samples)."
