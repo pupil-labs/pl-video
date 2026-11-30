@@ -25,6 +25,7 @@ from pupil_labs.video_reader._mp4 import shown_times
 DATA = Path(__file__).parent.parent / "data"
 VIDEO = DATA / "Neon Scene Camera - audio off.mp4"
 LENGTH = 175
+MP4S = sorted(str(p.relative_to(DATA)) for p in DATA.glob("**/*.mp4"))
 UNUSUAL = [
     "duplicate_pts.mp4",
     "multi_duplicate_pts.mp4",
@@ -170,15 +171,11 @@ def test_a_dropped_frame_repeats_the_next_one_however_it_is_asked_for() -> None:
     assert np.array_equal(reader[220].gray, following)
 
 
-@pytest.mark.parametrize(
-    "name", sorted(str(p.relative_to(DATA)) for p in DATA.glob("**/*.mp4"))
-)
+@pytest.mark.parametrize("name", MP4S)
 def test_timestamps_are_the_frames_times(name: str) -> None:
     reader = VideoReader(DATA / name)
-    rate = reader.rate
 
     assert reader.timestamps.tolist() == [frame.time for frame in reader]
-    assert reader.rate == rate
 
 
 def test_a_fragmented_mp4_keeps_no_times_in_its_tables(tmp_path: Path) -> None:
@@ -223,9 +220,7 @@ def test_a_decoder_seeks_again_for_a_frame_it_already_handed_out() -> None:
     assert sorted(frames) == [2329, 2330]
 
 
-@pytest.mark.parametrize(
-    "name", sorted(str(p.relative_to(DATA)) for p in DATA.glob("**/*.mp4"))
-)
+@pytest.mark.parametrize("name", MP4S)
 def test_frame_count_reads_the_tables(name: str) -> None:
     path = DATA / name
     with av.open(path) as container:

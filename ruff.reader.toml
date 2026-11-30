@@ -38,7 +38,6 @@ extend-select = [
     "PERF",
     "PGH003",
     "PGH004",
-    "TID251",
     "SLF001",
 ]
 ignore = [

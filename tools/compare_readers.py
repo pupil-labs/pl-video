@@ -10,6 +10,7 @@ Prints each mismatch by video, field and frames, and exits 1 if there is any.
 import argparse
 import sys
 import warnings
+from collections import defaultdict
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -18,6 +19,7 @@ import av
 import numpy as np
 
 from pupil_labs.video import Reader as OldReader
+from pupil_labs.video.frame import AudioFrame as OldAudioFrame
 from pupil_labs.video_reader import AudioReader, VideoReader
 
 TEST_DATA = Path(__file__).parent.parent / "tests/data"
@@ -33,14 +35,6 @@ VIDEOS = [
     *sorted(TEST_DATA.glob("*.mp4")),
     *sorted(TEST_DATA.glob("multi-part/*.mp4")),
 ]
-FIELDS = ["length", "index", "time", "pts", "bgr", "rgb", "gray"]
-AUDIO_FIELDS = [
-    "audio length",
-    "audio index",
-    "audio time",
-    "audio pts",
-    "audio samples",
-]
 SHUFFLED = "audio, shuffled"
 SHUFFLED_COUNT = 10_000
 
@@ -49,7 +43,7 @@ def compare(path: Path) -> dict[str, list[int]]:
     warnings.simplefilter("ignore")
     av.logging.set_level(av.logging.PANIC)
     old, new = OldReader(path), VideoReader(path)
-    mismatches: dict[str, list[int]] = {field: [] for field in FIELDS}
+    mismatches: defaultdict[str, list[int]] = defaultdict(list)
     if len(old) != len(new):
         mismatches["length"].append(len(new))
     for position, (a, b) in enumerate(zip(old, new, strict=False)):
@@ -59,36 +53,39 @@ def compare(path: Path) -> dict[str, list[int]]:
         for field in ("bgr", "rgb", "gray"):
             if not np.array_equal(getattr(a, field), getattr(b, field)):
                 mismatches[field].append(position)
-    with av.open(path) as container:
-        has_audio = bool(container.streams.audio)
-    if has_audio:
-        mismatches |= compare_audio(path)
-    return {field: frames for field, frames in mismatches.items() if frames}
+    if old.audio is not None:
+        mismatches |= compare_audio(old.audio, path)
+    return dict(mismatches)
 
 
-def compare_audio(path: Path) -> dict[str, list[int]]:
-    old, new = OldReader(path, "audio"), AudioReader(path)
-    mismatches: dict[str, list[int]] = {f: [] for f in [*AUDIO_FIELDS, SHUFFLED]}
+def compare_audio(
+    old: OldReader[OldAudioFrame], path: Path
+) -> defaultdict[str, list[int]]:
+    new = AudioReader(path)
+    mismatches: defaultdict[str, list[int]] = defaultdict(list)
     if len(old) != len(new):
         mismatches["audio length"].append(len(new))
-    expected = []
+    rng = np.random.default_rng(0)
+    order = rng.permutation(min(len(old), len(new)))[:SHUFFLED_COUNT]
+    shuffled = set(order.tolist())
+    expected = {}
     for position, (a, b) in enumerate(zip(old, new, strict=False)):
         for field in ("index", "time", "pts"):
             if getattr(a, field) != getattr(b, field):
                 mismatches[f"audio {field}"].append(position)
         samples = a.av_frame.to_ndarray()
-        expected.append((a.index, a.time, a.pts, samples))
+        if position in shuffled:
+            expected[position] = (a.index, a.time, a.pts, samples)
         if not np.array_equal(samples, b.samples):
             mismatches["audio samples"].append(position)
-    rng = np.random.default_rng(0)
-    order = rng.permutation(len(expected))[:SHUFFLED_COUNT]
     for index, frame in zip(order, new[order], strict=True):
         *fields, samples = expected[index]
         if fields != [frame.index, frame.time, frame.pts] or not np.array_equal(
             samples, frame.samples
         ):
             mismatches[SHUFFLED].append(int(index))
-    mismatches[SHUFFLED].sort()
+    if SHUFFLED in mismatches:
+        mismatches[SHUFFLED].sort()
     return mismatches
 
 

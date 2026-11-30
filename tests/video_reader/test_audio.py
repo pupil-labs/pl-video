@@ -5,13 +5,13 @@ import av
 import numpy as np
 import pytest
 
-from pupil_labs.video_reader import AudioFrame, AudioReader, Selection
+from pupil_labs.video_reader import AudioFrame, AudioReader, Selection, frame_count
 
 DATA = Path(__file__).parent.parent / "data"
 WITH_AUDIO = sorted(
     str(path.relative_to(DATA))
     for path in DATA.glob("**/*.mp4")
-    if av.open(path).streams.audio
+    if frame_count(path, "audio") is not None
 )
 
 
@@ -32,6 +32,7 @@ def test_a_frame_has_the_samples_decoding_in_order_gives(name: str) -> None:
     for i, frame in zip(order[:100], audio[order[:100]], strict=True):
         assert (frame.index, frame.samples.tobytes()) == (i, expected[i])
     assert [f.samples.tobytes() for f in audio[::-1]] == expected[::-1]
+    assert [f.samples.tobytes() for f in audio[::3]] == expected[::3]
 
 
 @pytest.mark.parametrize("name", WITH_AUDIO)
