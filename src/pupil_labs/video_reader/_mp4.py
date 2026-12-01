@@ -24,6 +24,24 @@ def shown_times(
         return _decode_times(file, stbl[b"stts"]) / _timescale(file, mdia[b"mdhd"])
 
 
+def composition_offsets(
+    source: str | PathLike[str], kind: Literal["video", "audio"]
+) -> npt.NDArray[np.int64]:
+    """Each sample's pts minus its dts, in decode order and the track's time base."""
+    with open(source, "rb") as file:
+        found = _track(file, kind)
+        assert found is not None
+        stbl = found[2]
+        if b"ctts" not in stbl:
+            return np.zeros(_sample_count(file, stbl), np.int64)
+        (count,) = struct.unpack(">I", _read(file, stbl[b"ctts"], 4, 4))
+        runs = np.frombuffer(_read(file, stbl[b"ctts"], 8, 8 * count), ">u4")
+        runs = runs.reshape(-1, 2)
+        # Signed whatever the box version says, as FFmpeg reads it.
+        offsets = runs[:, 1].view(">i4").astype(np.int64)
+        return np.repeat(offsets, runs[:, 0])
+
+
 def frame_count(
     source: str | PathLike[str], kind: Literal["video", "audio"]
 ) -> int | None:
@@ -36,10 +54,9 @@ def frame_count(
             found = _track(file, kind)
             if found is None:
                 return None
-            (count,) = struct.unpack(">I", _read(file, found[2][b"stsz"], 8, 4))
+            return _sample_count(file, found[2])
         except (KeyError, struct.error) as error:
             raise ValueError(f"{source}: unreadable MP4 tables") from error
-        return int(count)
 
 
 type _Boxes = dict[bytes, _Span]
@@ -82,6 +99,11 @@ def _boxes(file: BinaryIO, span: _Span) -> list[tuple[bytes, _Span]]:
 def _read(file: BinaryIO, span: _Span, offset: int, length: int) -> bytes:
     file.seek(span[0] + offset)
     return file.read(length)
+
+
+def _sample_count(file: BinaryIO, stbl: _Boxes) -> int:
+    (count,) = struct.unpack(">I", _read(file, stbl[b"stsz"], 8, 4))
+    return int(count)
 
 
 def _timescale(file: BinaryIO, mdhd: _Span) -> int:
