@@ -1,5 +1,9 @@
+import io
 import os
 import struct
+import urllib.parse
+import urllib.request
+from http.client import HTTPResponse
 from os import PathLike
 from typing import BinaryIO, Literal
 
@@ -16,30 +20,33 @@ def shown_times(
     decode times."""
     with open(source, "rb") as file:
         found = _track(file, kind)
-        if found is None:
-            return None
-        track, mdia, stbl = found
-        if b"edts" in track or b"ctts" in stbl:
-            return None
-        return _decode_times(file, stbl[b"stts"]) / _timescale(file, mdia[b"mdhd"])
+    if found is None:
+        return None
+    moov, track, mdia, stbl = found
+    if b"edts" in track or b"ctts" in stbl:
+        return None
+    return _decode_times(moov, stbl[b"stts"]) / _timescale(moov, mdia[b"mdhd"])
 
 
 def composition_offsets(
     source: str | PathLike[str], kind: Literal["video", "audio"]
 ) -> npt.NDArray[np.int64]:
-    """Each sample's pts minus its dts, in decode order and the track's time base."""
-    with open(source, "rb") as file:
+    """Each sample's pts minus its dts, in decode order and the track's time base.
+
+    `source` is a local file or an http(s) URL whose server takes range requests.
+    """
+    with _open(source) as file:
         found = _track(file, kind)
-        assert found is not None
-        stbl = found[2]
-        if b"ctts" not in stbl:
-            return np.zeros(_sample_count(file, stbl), np.int64)
-        (count,) = struct.unpack(">I", _read(file, stbl[b"ctts"], 4, 4))
-        runs = np.frombuffer(_read(file, stbl[b"ctts"], 8, 8 * count), ">u4")
-        runs = runs.reshape(-1, 2)
-        # Signed whatever the box version says, as FFmpeg reads it.
-        offsets = runs[:, 1].view(">i4").astype(np.int64)
-        return np.repeat(offsets, runs[:, 0])
+    assert found is not None
+    moov, _, _, stbl = found
+    if b"ctts" not in stbl:
+        return np.zeros(_sample_count(moov, stbl), np.int64)
+    (count,) = struct.unpack(">I", _read(moov, stbl[b"ctts"], 4, 4))
+    runs = np.frombuffer(_read(moov, stbl[b"ctts"], 8, 8 * count), ">u4")
+    runs = runs.reshape(-1, 2)
+    # Signed whatever the box version says, as FFmpeg reads it.
+    offsets = runs[:, 1].view(">i4").astype(np.int64)
+    return np.repeat(offsets, runs[:, 0])
 
 
 def frame_count(
@@ -54,7 +61,7 @@ def frame_count(
             found = _track(file, kind)
             if found is None:
                 return None
-            return _sample_count(file, found[2])
+            return _sample_count(found[0], found[3])
         except (KeyError, struct.error) as error:
             raise ValueError(f"{source}: unreadable MP4 tables") from error
 
@@ -62,21 +69,81 @@ def frame_count(
 type _Boxes = dict[bytes, _Span]
 
 
+def _open(source: str | PathLike[str]) -> BinaryIO:
+    if os.path.isfile(source):
+        return open(source, "rb")
+    return io.BufferedReader(_Ranges(str(source)), buffer_size=64 * 1024)
+
+
+class _Ranges(io.RawIOBase):
+    def __init__(self, url: str) -> None:
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            raise ValueError(f"{url}: not a local file or an http(s) URL")
+        self._url = url
+        self._position = 0
+        with self._request("HEAD", {}) as response:
+            self._size = int(response.headers["Content-Length"])
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._position
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        start = {os.SEEK_SET: 0, os.SEEK_CUR: self._position, os.SEEK_END: self._size}
+        self._position = start[whence] + offset
+        return self._position
+
+    def readinto(self, buffer: memoryview) -> int:  # type: ignore[override]
+        last = min(self._position + len(buffer), self._size) - 1
+        if last < self._position:
+            return 0
+        with self._request("GET", {"Range": f"bytes={self._position}-{last}"}) as r:
+            data = r.read()
+        buffer[: len(data)] = data
+        self._position += len(data)
+        return len(data)
+
+    def _request(self, method: str, headers: dict[str, str]) -> HTTPResponse:
+        # __init__ allows http(s) only.
+        request = urllib.request.Request(  # noqa: S310
+            self._url, headers=headers, method=method
+        )
+        return urllib.request.urlopen(request)  # type: ignore[no-any-return]  # noqa: S310
+
+
 def _track(
     file: BinaryIO, kind: Literal["video", "audio"]
-) -> tuple[_Boxes, _Boxes, _Boxes] | None:
+) -> tuple[BinaryIO, _Boxes, _Boxes, _Boxes] | None:
+    """The track's boxes, and the moov box in memory to read them from."""
     handler = b"vide" if kind == "video" else b"soun"
-    moov = dict(_boxes(file, (0, file.seek(0, os.SEEK_END))))[b"moov"]
-    for box, trak in _boxes(file, moov):
+    start, end = dict(_boxes(file, (0, file.seek(0, os.SEEK_END))))[b"moov"]
+    file.seek(start)
+    moov = _Moov(file.read(end - start), start)
+    for box, trak in _boxes(moov, (start, end)):
         if box != b"trak":
             continue
-        track = dict(_boxes(file, trak))
-        mdia = dict(_boxes(file, track[b"mdia"]))
-        if _read(file, mdia[b"hdlr"], 8, 4) != handler:
+        track = dict(_boxes(moov, trak))
+        mdia = dict(_boxes(moov, track[b"mdia"]))
+        if _read(moov, mdia[b"hdlr"], 8, 4) != handler:
             continue
-        stbl = dict(_boxes(file, dict(_boxes(file, mdia[b"minf"]))[b"stbl"]))
-        return track, mdia, stbl
+        stbl = dict(_boxes(moov, dict(_boxes(moov, mdia[b"minf"]))[b"stbl"]))
+        return moov, track, mdia, stbl
     return None
+
+
+class _Moov(io.BytesIO):
+    def __init__(self, data: bytes, start: int) -> None:
+        super().__init__(data)
+        self._start = start
+
+    def seek(self, position: int, whence: int = os.SEEK_SET) -> int:
+        assert whence == os.SEEK_SET
+        return super().seek(position - self._start) + self._start
 
 
 def _boxes(file: BinaryIO, span: _Span) -> list[tuple[bytes, _Span]]:

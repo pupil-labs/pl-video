@@ -225,16 +225,18 @@ def _timestamps(
     stream: VideoStream | AudioStream,
 ) -> npt.NDArray[np.float64]:
     entries = stream.index_entries
-    offsets: npt.NDArray[np.int64] | int = 0
-    if os.path.isfile(source):
+    local = os.path.isfile(source)
+    if local:
         times = shown_times(source, kind)
         if times is not None and len(times) == len(entries):
             return times
+    offsets: npt.NDArray[np.int64] | int = 0
+    if local or (isinstance(stream, VideoStream) and stream.codec_context.has_b_frames):
         offsets = composition_offsets(source, kind)
         if len(offsets) != len(entries):
             return _read_timestamps(source, kind)
-    # FFmpeg's index holds decode times with the edit list applied. A URL is taken
-    # to have no composition offsets, as Neon writes it.
+    # FFmpeg's index holds decode times with the edit list applied. A URL without
+    # B-frames is taken to have no composition offsets, as Neon writes it.
     dts = np.array([entry.timestamp for entry in entries], np.int64)
     pts = np.sort(dts + offsets).astype(np.float64)
     assert stream.time_base is not None
