@@ -91,7 +91,7 @@ It assumes closed keyframe groups, as Neon and Pupil Invisible write them: no fr
 
 `video_path` can also be a URL that FFmpeg opens, such as `https://`. Its `timestamps` come from the index FFmpeg builds when it opens the file, which holds decode times. They equal the frames' times when the track has no composition offsets (`ctts`), as Neon and Pupil Invisible write it.
 
-`AudioReader` reads the audio stream the same way, by audio frame, as `docs/adr/0002-audio-is-indexed-by-frame.md` records. It assumes AAC as Neon and Pupil Invisible write it: no edit list and no perceptual noise substitution. With an edit list, it counts a priming packet that decodes to nothing as a frame; with noise substitution, a frame read after a seek has different noise from the same frame read in order.
+`AudioReader` reads the audio stream the same way, by audio frame, as `docs/adr/0002-audio-is-indexed-by-frame.md` records. Packets an edit list discards, such as the priming packet ffmpeg's AAC encoder writes first, are not frames, and a frame the edit list cuts into starts at the edit. It assumes at most one edit, starting at 0, as ffmpeg writes it. With perceptual noise substitution, which ffmpeg's AAC encoder uses for noise-like sound, a frame read after a seek has different noise from the same frame read in order, at the same loudness: 4 of 5,167 frames in two minutes of a Neon scene recording's sound.
 
 ```python
 from pupil_labs.video_reader import AudioReader

@@ -15,15 +15,50 @@ WITH_AUDIO = sorted(
 )
 
 
+ENCODED = ["primed.mp4", "cut_mid_frame.mp4"]
+
+
+@pytest.fixture(scope="module")
+def encoded(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    folder = tmp_path_factory.mktemp("aac")
+    rng = np.random.default_rng(0)
+    with av.open(folder / "primed.mp4", "w") as out:
+        stream = out.add_stream(
+            "aac", rate=44100, layout="mono", options={"aac_pns": "0"}
+        )
+        for i in range(40):
+            noise = rng.standard_normal((1, 1024)).astype(np.float32) / 10
+            frame = av.AudioFrame.from_ndarray(noise, format="fltp", layout="mono")
+            frame.rate, frame.pts = 44100, i * 1024
+            out.mux(stream.encode(frame))
+        out.mux(stream.encode())
+    with (
+        av.open(folder / "primed.mp4") as primed,
+        av.open(folder / "cut_mid_frame.mp4", "w") as out,
+    ):
+        stream = out.add_stream_from_template(primed.streams.audio[0])
+        for packet in primed.demux(audio=0):
+            if packet.pts is not None and packet.pts >= 5 * 1024:
+                packet.pts = packet.dts = packet.pts - 5 * 1024 - 400
+                packet.stream = stream
+                out.mux(packet)
+    return folder
+
+
+@pytest.fixture(params=[*WITH_AUDIO, *ENCODED])
+def audio_path(request: pytest.FixtureRequest, encoded: Path) -> Path:
+    name: str = request.param
+    return (encoded if name in ENCODED else DATA) / name
+
+
 def decoded_in_order(path: Path) -> list[bytes]:
     with av.open(path) as container:
         return [frame.to_ndarray().tobytes() for frame in container.decode(audio=0)]
 
 
-@pytest.mark.parametrize("name", WITH_AUDIO)
-def test_a_frame_has_the_samples_decoding_in_order_gives(name: str) -> None:
-    expected = decoded_in_order(DATA / name)
-    audio = AudioReader(DATA / name)
+def test_a_frame_has_the_samples_decoding_in_order_gives(audio_path: Path) -> None:
+    expected = decoded_in_order(audio_path)
+    audio = AudioReader(audio_path)
     order = np.random.default_rng(0).permutation(len(audio))
 
     assert [f.samples.tobytes() for f in audio] == expected
@@ -35,11 +70,12 @@ def test_a_frame_has_the_samples_decoding_in_order_gives(name: str) -> None:
     assert [f.samples.tobytes() for f in audio[::3]] == expected[::3]
 
 
-@pytest.mark.parametrize("name", WITH_AUDIO)
-def test_audio_timestamps_are_the_frames_times(name: str) -> None:
-    audio = AudioReader(DATA / name)
+def test_audio_timestamps_are_the_frames_times(audio_path: Path) -> None:
+    audio = AudioReader(audio_path)
+    with av.open(audio_path) as container:
+        decoded = [frame.time for frame in container.decode(audio=0)]
 
-    assert audio.timestamps.tolist() == [frame.time for frame in audio]
+    assert audio.timestamps.tolist() == [frame.time for frame in audio] == decoded
 
 
 def test_audio_takes_the_keys_a_video_reader_takes() -> None:

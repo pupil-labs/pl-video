@@ -6,6 +6,7 @@ import av
 import numpy as np
 import numpy.typing as npt
 from av.audio.stream import AudioStream
+from av.index import IndexEntries
 
 from pupil_labs.video_reader.frame import AudioFrame
 from pupil_labs.video_reader.reader import _Reader, _timestamps
@@ -30,6 +31,7 @@ class AudioReader(_Reader[AudioFrame]):
             if stream is not self._stream:
                 stream.discard = av.stream.Discard.all  # or demuxing reads them
         self._entries = self._stream.index_entries
+        self._kept = _kept(self._entries)
         tb = self._stream.time_base
         assert tb is not None
         self._tb_num, self._tb_den = tb.numerator, tb.denominator
@@ -37,10 +39,10 @@ class AudioReader(_Reader[AudioFrame]):
             self._stream
         )
         self._codec = self._new_codec()
-        self._next = 0
+        self._next: int | None = -self._kept.start
 
     def __len__(self) -> int:
-        return len(self._entries)
+        return len(self._kept)
 
     def close(self) -> None:
         self._container.close()
@@ -57,24 +59,26 @@ class AudioReader(_Reader[AudioFrame]):
     @cached_property
     def timestamps(self) -> npt.NDArray[np.float64]:
         """Each frame's pts in seconds."""
-        return _timestamps(self._source, "audio", self._stream)
+        times = _timestamps(self._source, "audio", self._stream)
+        return np.maximum(times[self._kept.start : self._kept.stop], 0.0)
 
     def _frames(self, indices: list[int]) -> Iterator[AudioFrame]:
         return map(self._frame, indices)
 
     def _frame(self, index: int) -> AudioFrame:
-        if not self._next <= index <= self._next + DECODE_ON:
-            self._seek(max(index - 1, 0))
+        if self._next is None or not self._next <= index <= self._next + DECODE_ON:
+            self._seek(index - 1)
         while True:
             frame = self._decode_next()
-            if frame.index == index:
+            if frame is not None and frame.index == index:
                 return frame
 
     def _seek(self, index: int) -> None:
-        self._container.seek(self._entries[index].timestamp, stream=self._stream)
+        position = max(self._kept.start + index, 0)
+        self._container.seek(self._entries[position].timestamp, stream=self._stream)
         self._packets = self._container.demux(self._stream)
         self._codec = self._new_codec()
-        self._next = index
+        self._next = None
 
     def _new_codec(self) -> av.AudioCodecContext:
         # A flushed decoder keeps state that a new one doesn't have at frame 0.
@@ -84,10 +88,30 @@ class AudioReader(_Reader[AudioFrame]):
         assert isinstance(codec, av.AudioCodecContext)
         return codec
 
-    def _decode_next(self) -> AudioFrame:
+    def _decode_next(self) -> AudioFrame | None:
+        packet = next(self._packets)
+        decoded = self._codec.decode(packet)
+        if self._next is None:
+            assert packet.pts is not None
+            # A seek with an edit list can land a packet early, so the pts places it.
+            self._next = self._entries.search_timestamp(packet.pts) - self._kept.start
         index, self._next = self._next, self._next + 1
-        [decoded] = self._codec.decode(next(self._packets))
-        pts = self._entries[index].timestamp
+        position = self._kept.start + index
+        if position not in self._kept:
+            return None
+        [image] = decoded
+        # The decoder drops the samples before the edit list's start, which is 0.
+        pts = max(self._entries[position].timestamp, 0)
         time = float(pts) * self._tb_num / self._tb_den
-        samples = decoded.to_ndarray().astype(np.float32, copy=False)
+        samples = image.to_ndarray().astype(np.float32, copy=False)
         return AudioFrame(index, time, pts, samples)
+
+
+def _kept(entries: IndexEntries) -> range:
+    """The entries an edit list keeps; the ones it discards are not frames."""
+    start, stop = 0, len(entries)
+    while start < stop and entries[start].is_discard:
+        start += 1
+    while stop > start and entries[stop - 1].is_discard:
+        stop -= 1
+    return range(start, stop)
