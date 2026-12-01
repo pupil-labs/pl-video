@@ -19,6 +19,7 @@ from pupil_labs.video_reader import (
     VideoReader,
     frame_count,
 )
+from pupil_labs.video_reader import reader as reader_module
 from pupil_labs.video_reader._decoder import Decoder
 from pupil_labs.video_reader._mp4 import shown_times
 
@@ -191,6 +192,30 @@ def test_a_fragmented_mp4_keeps_no_times_in_its_tables(tmp_path: Path) -> None:
 
     assert times is not None
     assert len(times) == 0
+
+
+def test_b_frames_get_their_timestamps_from_the_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "b-frames.mp4"
+    with av.open(path, "w") as out:
+        stream = out.add_stream(
+            "libx264", rate=30, options={"x264-params": "bframes=3:keyint=12"}
+        )
+        stream.width = stream.height = 64
+        for i in range(40):
+            image = np.full((64, 64, 3), i * 6, np.uint8)
+            out.mux(stream.encode(av.VideoFrame.from_ndarray(image, "bgr24")))
+        out.mux(stream.encode())
+    with av.open(path) as container:
+        pts = [p.pts for p in container.demux(video=0) if p.pts is not None]
+    assert pts != sorted(pts)
+    monkeypatch.setattr(reader_module, "_read_timestamps", None)
+
+    reader = VideoReader(path)
+
+    assert [frame.pts for frame in reader] == sorted(pts)
+    assert reader.timestamps.tolist() == [frame.time for frame in reader]
 
 
 @pytest.fixture

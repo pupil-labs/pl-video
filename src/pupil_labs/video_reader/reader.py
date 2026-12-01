@@ -13,7 +13,7 @@ from av.audio.stream import AudioStream
 from av.video.stream import VideoStream
 
 from pupil_labs.video_reader._decoder import Decoder
-from pupil_labs.video_reader._mp4 import shown_times
+from pupil_labs.video_reader._mp4 import composition_offsets, shown_times
 from pupil_labs.video_reader._parallel import Job, frames_in_order
 from pupil_labs.video_reader.frame import VideoFrame
 
@@ -225,15 +225,20 @@ def _timestamps(
     stream: VideoStream | AudioStream,
 ) -> npt.NDArray[np.float64]:
     entries = stream.index_entries
-    if not os.path.isfile(source):
-        # Without composition offsets, as Neon writes it, decode times are pts.
-        assert stream.time_base is not None
-        dts = np.array([entry.timestamp for entry in entries], np.float64)
-        return dts * stream.time_base.numerator / stream.time_base.denominator
-    times = shown_times(source, kind)
-    if times is None or len(times) != len(entries):
-        return _read_timestamps(source, kind)
-    return times
+    offsets: npt.NDArray[np.int64] | int = 0
+    if os.path.isfile(source):
+        times = shown_times(source, kind)
+        if times is not None and len(times) == len(entries):
+            return times
+        offsets = composition_offsets(source, kind)
+        if len(offsets) != len(entries):
+            return _read_timestamps(source, kind)
+    # FFmpeg's index holds decode times with the edit list applied. A URL is taken
+    # to have no composition offsets, as Neon writes it.
+    dts = np.array([entry.timestamp for entry in entries], np.int64)
+    pts = np.sort(dts + offsets).astype(np.float64)
+    assert stream.time_base is not None
+    return pts * stream.time_base.numerator / stream.time_base.denominator
 
 
 def _read_timestamps(
