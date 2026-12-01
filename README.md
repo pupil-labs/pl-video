@@ -89,7 +89,7 @@ with VideoReader(video_path) as video:
 
 It assumes closed keyframe groups, as Neon and Pupil Invisible write them: no frame refers to one before its group's keyframe. On an open-GOP file it returns wrong images for the frames that do.
 
-`video_path` can also be a URL that FFmpeg opens, such as `https://`. Its `timestamps` come from the index FFmpeg builds when it opens the file, which holds decode times. They equal the frames' times when the track has no composition offsets (`ctts`), as Neon and Pupil Invisible write it.
+`video_path` can also be a URL that FFmpeg opens, such as `https://`. Its `timestamps` come from the index FFmpeg builds when it opens the file, which holds decode times. When the video has B-frames, the reader adds the composition offsets (`ctts`) from the file's `moov` box, which it fetches with HTTP range requests: 5 requests and 1.5 MB for a 75-minute video. Without B-frames, it takes the track to have no composition offsets, as Neon and Pupil Invisible write it, and sends no request.
 
 `AudioReader` reads the audio stream the same way, by audio frame, as `docs/adr/0002-audio-is-indexed-by-frame.md` records. Packets an edit list discards, such as the priming packet ffmpeg's AAC encoder writes first, are not frames, and a frame the edit list cuts into starts at the edit. It assumes at most one edit, starting at 0, as ffmpeg writes it. With perceptual noise substitution, which ffmpeg's AAC encoder uses for noise-like sound, a frame read after a seek has different noise from the same frame read in order, at the same loudness: 4 of 5,167 frames in two minutes of a Neon scene recording's sound.
 

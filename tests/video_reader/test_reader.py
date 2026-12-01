@@ -6,7 +6,6 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, assert_type
-from urllib.parse import quote
 
 import av
 import numpy as np
@@ -194,9 +193,8 @@ def test_a_fragmented_mp4_keeps_no_times_in_its_tables(tmp_path: Path) -> None:
     assert len(times) == 0
 
 
-def test_b_frames_get_their_timestamps_from_the_tables(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def b_frames(tmp_path: Path) -> Path:
     path = tmp_path / "b-frames.mp4"
     with av.open(path, "w") as out:
         stream = out.add_stream(
@@ -207,33 +205,59 @@ def test_b_frames_get_their_timestamps_from_the_tables(
             image = np.full((64, 64, 3), i * 6, np.uint8)
             out.mux(stream.encode(av.VideoFrame.from_ndarray(image, "bgr24")))
         out.mux(stream.encode())
-    with av.open(path) as container:
+    return path
+
+
+def test_b_frames_get_their_timestamps_from_the_tables(
+    b_frames: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with av.open(b_frames) as container:
         pts = [p.pts for p in container.demux(video=0) if p.pts is not None]
     assert pts != sorted(pts)
     monkeypatch.setattr(reader_module, "_read_timestamps", None)
 
-    reader = VideoReader(path)
+    reader = VideoReader(b_frames)
 
     assert [frame.pts for frame in reader] == sorted(pts)
     assert reader.timestamps.tolist() == [frame.time for frame in reader]
 
 
+class _ServesRanges(SimpleHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if "Range" not in self.headers:
+            super().do_GET()
+            return
+        data = Path(self.translate_path(self.path)).read_bytes()
+        first, last = self.headers["Range"].removeprefix("bytes=").split("-")
+        start, end = int(first), min(int(last or len(data)), len(data) - 1)
+        self.send_response(206)
+        self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        self.wfile.write(data[start : end + 1])
+
+
 @pytest.fixture
-def served_data() -> Iterator[str]:
-    handler = partial(SimpleHTTPRequestHandler, directory=DATA)
+def served(tmp_path: Path) -> Iterator[str]:
+    handler = partial(_ServesRanges, directory=tmp_path)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         yield f"http://127.0.0.1:{server.server_port}"
         server.shutdown()
 
 
-def test_a_url_has_the_timestamps_of_its_file(served_data: str) -> None:
-    file = DATA / "Neon Scene Camera - audio on.mp4"
-    url = f"{served_data}/{quote(file.name)}"
+def test_a_url_has_the_timestamps_of_its_file(
+    served: str, b_frames: Path, tmp_path: Path
+) -> None:
+    neon = tmp_path / "neon.mp4"
+    neon.write_bytes((DATA / "Neon Scene Camera - audio on.mp4").read_bytes())
 
-    video, audio = VideoReader(file).timestamps, AudioReader(file).timestamps
-    assert VideoReader(url).timestamps.tolist() == video.tolist()
-    assert AudioReader(url).timestamps.tolist() == audio.tolist()
+    for file in [neon, b_frames]:
+        url = f"{served}/{file.name}"
+        local = VideoReader(file).timestamps.tolist()
+        assert VideoReader(url).timestamps.tolist() == local
+    audio = AudioReader(neon).timestamps.tolist()
+    assert AudioReader(f"{served}/{neon.name}").timestamps.tolist() == audio
 
 
 def test_a_decoder_seeks_again_for_a_frame_it_already_handed_out() -> None:
