@@ -193,9 +193,11 @@ def test_a_fragmented_mp4_keeps_no_times_in_its_tables(tmp_path: Path) -> None:
     assert len(times) == 0
 
 
-def _encode(path: Path, codec: str, params: str) -> Path:
+def _encode(
+    path: Path, codec: str, params: str, options: dict[str, str] | None = None
+) -> Path:
     gradient = np.tile(np.arange(64, dtype=np.uint8) * 4, (64, 1))
-    with av.open(path, "w") as out:
+    with av.open(path, "w", options=options) as out:
         stream = out.add_stream(codec, rate=30, options={f"{codec[3:]}-params": params})
         assert isinstance(stream, av.VideoStream)
         stream.width = stream.height = 64
@@ -212,6 +214,14 @@ def b_frames(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize(
+    ("name", "options"),
+    [
+        ("b.mp4", None),
+        ("b.mkv", None),
+        ("fragmented.mp4", {"movflags": "frag_keyframe+empty_moov"}),
+    ],
+)
+@pytest.mark.parametrize(
     ("codec", "params"),
     [
         ("libx264", "bframes=3:keyint=12"),
@@ -220,23 +230,48 @@ def b_frames(tmp_path: Path) -> Path:
     ],
 )
 def test_b_frames_read_as_decoding_in_order(
-    tmp_path: Path, codec: str, params: str
+    tmp_path: Path, codec: str, params: str, name: str, options: dict[str, str] | None
 ) -> None:
-    path = _encode(tmp_path / "b.mp4", codec, params)
+    path = _encode(tmp_path / name, codec, params, options)
     with av.open(path) as container:
-        decoded = sorted(
-            (f.pts, f.to_ndarray(format="bgr24").tobytes()) for f in container.decode()
-        )
+        frames = sorted(container.decode(), key=lambda f: f.pts or 0)
+        decoded = [(f.pts, f.to_ndarray(format="bgr24").tobytes()) for f in frames]
+        times = [f.time for f in frames]
     reader = VideoReader(path)
     order = np.random.default_rng(0).permutation(len(reader))
 
     def read(frames: Iterable[VideoFrame]) -> list[tuple[int, bytes]]:
         return [(f.pts, f.bgr.tobytes()) for f in frames]
 
+    assert reader.timestamps.tolist() == times
+    assert reader.duration == pytest.approx(len(reader) / 30, abs=0.002)
     assert read(reader) == decoded
     assert read(reader[::-1]) == decoded[::-1]
     assert read(reader[order]) == [decoded[i] for i in order]
     assert read(reader[int(i)] for i in order) == [decoded[i] for i in order]
+
+
+def test_an_mkv_lasts_until_its_last_frame_ends(tmp_path: Path) -> None:
+    path = tmp_path / "long-last.mkv"
+    with av.open(path, "w") as out:
+        stream = out.add_stream(
+            "libx264", rate=30, options={"x264-params": "bframes=0"}
+        )
+        stream.width = stream.height = 64
+        image = av.VideoFrame.from_ndarray(np.zeros((64, 64, 3), np.uint8), "bgr24")
+        packets = [p for _ in range(10) for p in stream.encode(image)]
+        packets += stream.encode()
+        packets[-1].duration = 30
+        out.mux(packets)
+
+    assert VideoReader(path).duration == pytest.approx(9 / 30 + 1)
+
+
+def test_a_file_neither_mp4_nor_mkv_is_refused(tmp_path: Path) -> None:
+    path = _encode(tmp_path / "b.ts", "libx264", "bframes=3")
+
+    with pytest.raises(ValueError, match="mpegts is not MP4 or MKV"):
+        VideoReader(path)
 
 
 def test_b_frames_get_their_timestamps_from_the_tables(

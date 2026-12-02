@@ -71,7 +71,7 @@ with (plv.Writer(out_path) as writer):
 
 ## The new reader
 
-`pupil_labs.video_reader` is a reader for MP4 files that seeks from the frame table the file already holds, so any frame of a long video is a fraction of a second away. It is indexed like a numpy array, as `docs/adr/0001-the-reader-is-indexed-like-a-numpy-array.md` records:
+`pupil_labs.video_reader` is a reader for MP4 files that seeks from the frame table the file already holds, so any frame of a long video is a fraction of a second away. It also reads MKV and WebM, and refuses other containers. An MKV holds no table of every frame, so the reader builds one when it opens the file, by reading every packet once: about 1 s for a 75-minute video already in memory, and the whole file's download for a URL. It is indexed like a numpy array, as `docs/adr/0001-the-reader-is-indexed-like-a-numpy-array.md` records:
 
 ```python
 import numpy as np
@@ -87,11 +87,11 @@ with VideoReader(video_path) as video:
     at_12_5_s = video[np.searchsorted(video.timestamps, 12.5)]  # a frame by time
 ```
 
-Open keyframe groups, as x265 writes by default, read correctly too: a frame shown before its keyframe that refers to the group before is decoded with that group. The reader finds those frames from the composition offsets (`ctts`) in the file's tables, so a fragmented MP4 that keeps them elsewhere, or a URL whose server takes no range requests, returns wrong images for them.
+Open keyframe groups, as x265 writes by default, read correctly too: a frame shown before its keyframe that refers to the group before is decoded with that group. The reader finds those frames from the composition offsets (`ctts`) in the file's tables, or for a fragmented MP4, which keeps them elsewhere, from reading every packet once. A URL whose server takes no range requests returns wrong images for them.
 
 `video_path` can also be a URL that FFmpeg opens, such as `https://`. Its `timestamps` come from the index FFmpeg builds when it opens the file, which holds decode times. When the video has B-frames, the reader adds the composition offsets (`ctts`) from the file's `moov` box, which it fetches with HTTP range requests: 5 requests and 1.5 MB for a 75-minute video. Without B-frames, it takes the track to have no composition offsets, as Neon and Pupil Invisible write it, and sends no request.
 
-`AudioReader` reads the audio stream the same way, by audio frame, as `docs/adr/0002-audio-is-indexed-by-frame.md` records. Packets an edit list discards, such as the priming packet ffmpeg's AAC encoder writes first, are not frames, and a frame the edit list cuts into starts at the edit. It assumes at most one edit, starting at 0, as ffmpeg writes it. With perceptual noise substitution, which ffmpeg's AAC encoder uses for noise-like sound, a frame read after a seek has different noise from the same frame read in order, at the same loudness: 4 of 5,167 frames in two minutes of a Neon scene recording's sound.
+`AudioReader` reads the audio stream the same way, by audio frame, as `docs/adr/0002-audio-is-indexed-by-frame.md` records. Packets an edit list discards, such as the priming packet ffmpeg's AAC encoder writes first, are not frames, and a frame the edit list cuts into starts at the edit. It assumes at most one edit, starting at 0, as ffmpeg writes it. In an MKV, the leading packets that decode to no samples, such as AAC's priming or Vorbis's first packet, are not frames either, and a frame a codec delay trims starts at its first sample. Opus, common in MKV, needs more than the one frame the reader decodes before a seek target: an Opus frame read after a seek differs from the same frame read in order by about 30% RMS. With perceptual noise substitution, which ffmpeg's AAC encoder uses for noise-like sound, a frame read after a seek has different noise from the same frame read in order, at the same loudness: 4 of 5,167 frames in two minutes of a Neon scene recording's sound.
 
 ```python
 from pupil_labs.video_reader import AudioReader

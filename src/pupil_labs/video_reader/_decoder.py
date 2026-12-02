@@ -26,6 +26,7 @@ class Decoder:
     ) -> None:
         self._source = path
         self._container = av.open(path, "r")
+        self._mp4 = is_mp4(self._container)
         self.stream = self._container.streams.video[0]
         self._codec = self.stream.codec_context
         self._b_frames = self._codec.has_b_frames > 0
@@ -51,7 +52,10 @@ class Decoder:
         self._ahead: dict[int, VideoFrame] = {}
 
     def __len__(self) -> int:
-        return len(self._entries)
+        if self._mp4:
+            return len(self._entries)
+        assert self._listed is not None
+        return len(self._listed.pts)
 
     def close(self) -> None:
         self._container.close()
@@ -72,8 +76,12 @@ class Decoder:
 
     @property
     def duration(self) -> float:
-        assert self.stream.duration is not None
-        return float(self.stream.duration * self._tb_num / self._tb_den)
+        if self.stream.duration is not None:
+            return float(self.stream.duration * self._tb_num / self._tb_den)
+        assert self._listed is not None
+        listed = self._listed
+        shown = (listed.pts + listed.durations).max() - listed.pts.min()
+        return float(shown) * self._tb_num / self._tb_den
 
     def group_of(self, index: int) -> tuple[int, int]:
         keyframe = self.keyframe_before(index)
@@ -81,17 +89,32 @@ class Decoder:
         if index < start:
             keyframe = self.keyframe_before(keyframe - 1)
             start = keyframe + self._leading(keyframe)
-        following = self._entries.search_timestamp(
-            self._entries[keyframe].timestamp + 1, backward=False
-        )
+        following = self._keyframe_after(keyframe)
         if following < 0:
-            return start, len(self._entries)
+            return start, len(self)
         return start, following + self._leading(following)
 
     def keyframe_before(self, index: int) -> int:
+        if self._listed is not None:
+            keyframes = self._listed.keyframes
+            return int(keyframes[np.searchsorted(keyframes, index, "right") - 1])
         return self._entries.search_timestamp(
             self._entries[index].timestamp, backward=True
         )
+
+    def _keyframe_after(self, keyframe: int) -> int:
+        if self._listed is not None:
+            keyframes = self._listed.keyframes
+            after = np.searchsorted(keyframes, keyframe, "right")
+            return int(keyframes[after]) if after < len(keyframes) else -1
+        return self._entries.search_timestamp(
+            self._entries[keyframe].timestamp + 1, backward=False
+        )
+
+    def listed_times(self) -> npt.NDArray[np.float64] | None:
+        if self._listed is None:
+            return None
+        return np.sort(self._listed.pts) * self._tb_num / self._tb_den
 
     def produces(self, index: int) -> bool:
         """Whether decoding on reaches `index` without decoding frames it skips."""
@@ -108,31 +131,53 @@ class Decoder:
 
     def sibling(self, threads: int) -> "Decoder":
         decoder = Decoder(self._source, threads)
-        decoder._offsets = self._offsets
+        decoder._listed = self._listed
+        decoder._finds_leading = self._finds_leading
         return decoder
+
+    @cached_property
+    def _listed(self) -> "_Listed | None":
+        if self._mp4:
+            offsets = self._offsets
+            if offsets is None or len(offsets) == len(self._entries):
+                return None
+        listed = _Listed(self._source)
+        if self._mp4 and len(listed.pts) != len(self._entries):
+            return None
+        return listed
+
+    @cached_property
+    def _finds_leading(self) -> bool:
+        if not self._b_frames:
+            return False
+        if self._listed is not None:
+            return True
+        offsets = self._offsets
+        return offsets is not None and len(offsets) == len(self._entries)
 
     @cached_property
     def _offsets(self) -> npt.NDArray[np.int64] | None:
         if not self._b_frames:
             return None
         try:
-            offsets = composition_offsets(self._source, "video")
+            return composition_offsets(self._source, "video")
         except ValueError:
             return None
-        return offsets if len(offsets) == len(self._entries) else None
 
     def _leading(self, keyframe: int) -> int:
-        offsets = self._offsets if keyframe else None
-        if offsets is None:
+        if not keyframe or not self._finds_leading:
             return 0
-        entries = self._entries
-        shown = entries[keyframe].timestamp + offsets[keyframe]
+        shown = self._shown_at(keyframe)
         after = keyframe + 1
-        while after < len(offsets) and (
-            entries[after].timestamp + offsets[after] < shown
-        ):
+        while after < len(self) and self._shown_at(after) < shown:
             after += 1
         return after - keyframe - 1
+
+    def _shown_at(self, position: int) -> int:
+        if self._listed is not None:
+            return int(self._listed.pts[position])
+        assert self._offsets is not None
+        return self._entries[position].timestamp + int(self._offsets[position])
 
     def collect(self, start: int, targets: list[int]) -> dict[int, VideoFrame]:
         wanted = set(targets)
@@ -184,14 +229,21 @@ class Decoder:
 
     def seek(self, start: int) -> None:
         keyframe = self.keyframe_before(start)
-        dts = self._entries[keyframe].timestamp
-        # MP4 seeks by presentation time, which a keyframe has at or after its dts,
-        # so it lands on an earlier keyframe when frames show long after they decode.
-        self._container.seek(dts, stream=self.stream, backward=False)
-        self._packets = dropwhile(
-            lambda packet: packet.dts is None or packet.dts < dts,
-            self._container.demux(self.stream),
-        )
+        if self._mp4:
+            dts = self._entries[keyframe].timestamp
+            # MP4 seeks by presentation time, which a keyframe has at or after its
+            # dts, so it lands on an earlier keyframe when frames show long after
+            # they decode.
+            self._container.seek(dts, stream=self.stream, backward=False)
+            self._packets = dropwhile(
+                lambda packet: packet.dts is None or packet.dts < dts,
+                self._container.demux(self.stream),
+            )
+        else:
+            assert self._listed is not None
+            pts = int(self._listed.pts[keyframe])
+            self._container.seek(pts, stream=self.stream, backward=True)
+            self._packets = _starting_at(pts, self._container.demux(self.stream))
         self._upcoming = []
         self._next_start = start
         self._at_end = False
@@ -302,7 +354,7 @@ class Decoder:
             packets.append(packet)
         else:
             self._at_end = True
-        if self._offsets is not None and self._upcoming:
+        if self._finds_leading and self._upcoming:
             shown = self._upcoming[0].pts
             assert shown is not None
             for packet in read:
@@ -314,7 +366,7 @@ class Decoder:
         return packets
 
     def _leading_packets(self, packets: list["av.Packet[VideoStream]"]) -> int:
-        if self._offsets is None or not packets:
+        if not self._finds_leading or not packets:
             return 0
         shown = packets[0].pts
         assert shown is not None
@@ -324,6 +376,39 @@ class Decoder:
                 break
             count += 1
         return count
+
+
+def is_mp4(container: av.container.InputContainer) -> bool:
+    names = container.format.name.split(",")
+    if "mp4" in names or "matroska" in names:
+        return "mp4" in names
+    container.close()
+    raise ValueError(f"{container.name}: {container.format.name} is not MP4 or MKV")
+
+
+def _starting_at(
+    pts: int, packets: Iterator["av.Packet[VideoStream]"]
+) -> Iterator["av.Packet[VideoStream]"]:
+    for packet in packets:
+        if packet.pts == pts:
+            yield packet
+            yield from packets
+            return
+    raise RuntimeError(f"seeking passed the keyframe at pts {pts}")
+
+
+class _Listed:
+    def __init__(self, source: str | PathLike[str]) -> None:
+        with av.open(source, "r") as container:
+            stream = container.streams.video[0]
+            read = [
+                (packet.pts, packet.duration, packet.is_keyframe)
+                for packet in container.demux(stream)
+                if packet.pts is not None
+            ]
+        self.pts = np.array([pts for pts, _, _ in read], np.int64)
+        self.durations = np.array([duration for _, duration, _ in read], np.int64)
+        self.keyframes = np.flatnonzero([keyframe for _, _, keyframe in read])
 
 
 class _Group:

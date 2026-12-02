@@ -66,7 +66,7 @@ class _Reader[F](ABC):
 
 
 class VideoReader(_Reader[VideoFrame]):
-    """Frames of the first video stream of an MP4 file, indexed like a numpy array.
+    """Frames of the first video stream of a video file, indexed like a numpy array.
 
     `reader[i]` decodes one frame. A slice, a Boolean mask or an array of indices
     returns a `Selection`, which decodes nothing until a frame is asked for. A frame
@@ -100,6 +100,9 @@ class VideoReader(_Reader[VideoFrame]):
     @cached_property
     def timestamps(self) -> npt.NDArray[np.float64]:
         """Each frame's pts in seconds."""
+        listed = self._decoder.listed_times()
+        if listed is not None:
+            return listed
         return _timestamps(self._source, "video", self._decoder.stream)
 
     @property
