@@ -15,23 +15,28 @@ WITH_AUDIO = sorted(
 )
 
 
-ENCODED = ["primed.mp4", "cut_mid_frame.mp4"]
+ENCODED = ["primed.mp4", "primed.mkv", "vorbis.mkv", "cut_mid_frame.mp4"]
 
 
 @pytest.fixture(scope="module")
 def encoded(tmp_path_factory: pytest.TempPathFactory) -> Path:
     folder = tmp_path_factory.mktemp("aac")
-    rng = np.random.default_rng(0)
-    with av.open(folder / "primed.mp4", "w") as out:
-        stream = out.add_stream(
-            "aac", rate=44100, layout="mono", options={"aac_pns": "0"}
-        )
-        for i in range(40):
-            noise = rng.standard_normal((1, 1024)).astype(np.float32) / 10
-            frame = av.AudioFrame.from_ndarray(noise, format="fltp", layout="mono")
-            frame.rate, frame.pts = 44100, i * 1024
-            out.mux(stream.encode(frame))
-        out.mux(stream.encode())
+    for name, codec, layout, options in [
+        ("primed.mp4", "aac", "mono", {"aac_pns": "0"}),
+        ("primed.mkv", "aac", "mono", {"aac_pns": "0"}),
+        ("vorbis.mkv", "vorbis", "stereo", {"strict": "experimental"}),
+    ]:
+        rng = np.random.default_rng(0)
+        with av.open(folder / name, "w") as out:
+            stream = out.add_stream(codec, rate=44100, layout=layout, options=options)
+            assert isinstance(stream, av.AudioStream)
+            channels = 2 if layout == "stereo" else 1
+            for i in range(40):
+                noise = rng.standard_normal((channels, 1024)).astype(np.float32) / 10
+                frame = av.AudioFrame.from_ndarray(noise, "fltp", layout)
+                frame.rate, frame.pts = 44100, i * 1024
+                out.mux(stream.encode(frame))
+            out.mux(stream.encode())
     with (
         av.open(folder / "primed.mp4") as primed,
         av.open(folder / "cut_mid_frame.mp4", "w") as out,
@@ -85,3 +90,21 @@ def test_audio_takes_the_keys_a_video_reader_takes() -> None:
     assert [f.index for f in audio[10:20][::3]] == [10, 13, 16, 19]
     assert_type(audio[np.int64(3)], AudioFrame)
     assert_type(audio[1:3], Selection[AudioFrame])
+
+
+def test_a_frame_a_codec_delay_trims_starts_with_its_samples(tmp_path: Path) -> None:
+    path = tmp_path / "late.webm"
+    with av.open(path, "w") as out:
+        stream = out.add_stream("libopus", rate=48000, layout="mono")
+        assert isinstance(stream, av.AudioStream)
+        for i in range(20):
+            frame = av.AudioFrame.from_ndarray(np.zeros((1, 960), np.float32), "flt")
+            frame.rate, frame.pts = 48000, 48 + i * 960
+            out.mux(stream.encode(frame))
+        out.mux(stream.encode())
+    with av.open(path) as container:
+        decoded = [frame.time for frame in container.decode(audio=0)]
+
+    audio = AudioReader(path)
+
+    assert audio.timestamps.tolist() == [frame.time for frame in audio] == decoded
