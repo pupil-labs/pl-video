@@ -9,7 +9,7 @@ import numpy.typing as npt
 from av.audio.stream import AudioStream
 from av.index import IndexEntries
 
-from pupil_labs.video_reader._decoder import is_mp4
+from pupil_labs.video_reader._decoder import discard_all_but, is_mp4
 from pupil_labs.video_reader.frame import AudioFrame
 from pupil_labs.video_reader.reader import _Reader, _timestamps
 
@@ -30,14 +30,13 @@ class AudioReader(_Reader[AudioFrame]):
         self._container = av.open(source, "r")
         mp4 = is_mp4(self._container)
         self._stream = self._container.streams.audio[0]
-        for stream in self._container.streams:
-            if stream is not self._stream:
-                stream.discard = av.stream.Discard.all  # or demuxing reads them
-        self._entries: IndexEntries | _Packets = self._stream.index_entries
-        if not mp4:
-            self._entries = _Packets(source)
+        discard_all_but(self._container, self._stream)
+        self._listed = None if mp4 else _Packets(source)
+        self._entries: IndexEntries | _Packets = (
+            self._stream.index_entries if self._listed is None else self._listed
+        )
         self._kept = _kept(self._entries)
-        self._start = self._entries.start if isinstance(self._entries, _Packets) else 0
+        self._start = 0 if self._listed is None else self._listed.start
         tb = self._stream.time_base
         assert tb is not None
         self._tb_num, self._tb_den = tb.numerator, tb.denominator
@@ -65,15 +64,12 @@ class AudioReader(_Reader[AudioFrame]):
     @cached_property
     def timestamps(self) -> npt.NDArray[np.float64]:
         """Each frame's pts in seconds."""
-        if isinstance(self._entries, _Packets):
-            times = self._entries.pts * self._tb_num / self._tb_den
+        if self._listed is not None:
+            times = self._listed.pts * self._tb_num / self._tb_den
         else:
-            times = _timestamps(self._source, "audio", self._stream)
+            times = _timestamps(self._source, self._stream)
         start = self._start * self._tb_num / self._tb_den
         return np.maximum(times[self._kept.start : self._kept.stop], start)
-
-    def _frames(self, indices: list[int]) -> Iterator[AudioFrame]:
-        return map(self._frame, indices)
 
     def _frame(self, index: int) -> AudioFrame:
         if self._next is None or not self._next <= index <= self._next + DECODE_ON:
@@ -128,6 +124,7 @@ class _Packets:
         self.start = 0
         with av.open(source, "r") as container:
             stream = container.streams.audio[0]
+            discard_all_but(container, stream)
             for packet in container.demux(stream):
                 if packet.pts is None:
                     continue

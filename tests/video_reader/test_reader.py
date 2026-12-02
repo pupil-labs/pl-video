@@ -21,8 +21,9 @@ from pupil_labs.video_reader import (
 from pupil_labs.video_reader import reader as reader_module
 from pupil_labs.video_reader._decoder import Decoder
 from pupil_labs.video_reader._mp4 import shown_times
+from tests.conftest import TEST_DATA_PATH
 
-DATA = Path(__file__).parent.parent / "data"
+DATA = TEST_DATA_PATH
 VIDEO = DATA / "Neon Scene Camera - audio off.mp4"
 LENGTH = 175
 MP4S = sorted(str(p.relative_to(DATA)) for p in DATA.glob("**/*.mp4"))
