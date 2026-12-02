@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 
 from pupil_labs.video_reader import AudioFrame, AudioReader, Selection, frame_count
+from tests.conftest import TEST_DATA_PATH
 
-DATA = Path(__file__).parent.parent / "data"
+DATA = TEST_DATA_PATH
 WITH_AUDIO = sorted(
     str(path.relative_to(DATA))
     for path in DATA.glob("**/*.mp4")

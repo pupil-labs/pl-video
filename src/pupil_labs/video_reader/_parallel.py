@@ -1,5 +1,5 @@
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from queue import LifoQueue
 from typing import NamedTuple
@@ -16,11 +16,7 @@ class Job(NamedTuple):
 WORKERS = 4
 
 
-def frames_in_order(
-    decoder: Decoder,
-    open_decoder: Callable[[int], Decoder],
-    jobs: Iterator[Job],
-) -> Iterator[VideoFrame]:
+def frames_in_order(decoder: Decoder, jobs: Iterator[Job]) -> Iterator[VideoFrame]:
     upcoming = next(jobs, None)
     if upcoming is None:
         return
@@ -36,7 +32,7 @@ def frames_in_order(
 
     def collect(threads: int, start: int, targets: list[int]) -> dict[int, VideoFrame]:
         decoders = idle[threads]
-        worker = open_decoder(threads) if decoders.empty() else decoders.get()
+        worker = decoder.sibling(threads) if decoders.empty() else decoders.get()
         try:
             return worker.collect(start, targets)
         finally:

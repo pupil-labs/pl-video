@@ -6,13 +6,12 @@ from os import PathLike
 from types import EllipsisType, TracebackType
 from typing import Any, Literal, Self, overload
 
-import av
 import numpy as np
 import numpy.typing as npt
 from av.audio.stream import AudioStream
 from av.video.stream import VideoStream
 
-from pupil_labs.video_reader._decoder import Decoder
+from pupil_labs.video_reader._decoder import Decoder, _Listed
 from pupil_labs.video_reader._mp4 import composition_offsets, shown_times
 from pupil_labs.video_reader._parallel import Job, frames_in_order
 from pupil_labs.video_reader.frame import VideoFrame
@@ -37,8 +36,8 @@ class _Reader[F](ABC):
     @abstractmethod
     def _frame(self, index: int) -> F: ...
 
-    @abstractmethod
-    def _frames(self, indices: list[int]) -> Iterator[F]: ...
+    def _frames(self, indices: list[int]) -> Iterator[F]:
+        return map(self._frame, indices)
 
     @overload
     def __getitem__(self, key: FrameKey) -> F: ...
@@ -103,7 +102,7 @@ class VideoReader(_Reader[VideoFrame]):
         listed = self._decoder.listed_times()
         if listed is not None:
             return listed
-        return _timestamps(self._source, "video", self._decoder.stream)
+        return _timestamps(self._source, self._decoder.stream)
 
     @property
     def rate(self) -> float:
@@ -138,11 +137,7 @@ class VideoReader(_Reader[VideoFrame]):
         return frame
 
     def _frames(self, indices: list[int]) -> Iterator[VideoFrame]:
-        return frames_in_order(
-            self._decoder,
-            self._decoder.sibling,
-            self._jobs(indices),
-        )
+        return frames_in_order(self._decoder, self._jobs(indices))
 
     def _jobs(self, indices: list[int]) -> Iterator[Job]:
         start = stop = 0
@@ -223,10 +218,11 @@ def _select(length: int, key: FrameKey | SelectionKey) -> int | npt.NDArray[np.i
 
 
 def _timestamps(
-    source: str | PathLike[str],
-    kind: Literal["video", "audio"],
-    stream: VideoStream | AudioStream,
+    source: str | PathLike[str], stream: VideoStream | AudioStream
 ) -> npt.NDArray[np.float64]:
+    kind: Literal["video", "audio"] = (
+        "video" if isinstance(stream, VideoStream) else "audio"
+    )
     entries = stream.index_entries
     local = os.path.isfile(source)
     if local:
@@ -238,25 +234,26 @@ def _timestamps(
         try:
             offsets = composition_offsets(source, kind)
         except ValueError:
-            return _read_timestamps(source, kind)
+            return _read_timestamps(source, kind, stream)
         if len(offsets) != len(entries):
-            return _read_timestamps(source, kind)
+            return _read_timestamps(source, kind, stream)
     # FFmpeg's index holds decode times with the edit list applied. A URL without
     # B-frames is taken to have no composition offsets, as Neon writes it.
     dts = np.array([entry.timestamp for entry in entries], np.int64)
-    pts = np.sort(dts + offsets).astype(np.float64)
-    assert stream.time_base is not None
-    return pts * stream.time_base.numerator / stream.time_base.denominator
+    return _seconds(np.sort(dts + offsets), stream)
 
 
 def _read_timestamps(
-    source: str | PathLike[str], kind: Literal["video", "audio"]
+    source: str | PathLike[str],
+    kind: Literal["video", "audio"],
+    stream: VideoStream | AudioStream,
 ) -> npt.NDArray[np.float64]:
-    with av.open(source, "r") as container:
-        streams = container.streams
-        stream = streams.audio[0] if kind == "audio" else streams.video[0]
-        assert stream.time_base is not None
-        pts = [p.pts for p in container.demux(stream) if p.pts is not None]
-        time_base = stream.time_base
-    seconds = np.sort(np.array(pts, dtype=np.float64)) * time_base.numerator
-    return seconds / time_base.denominator
+    return _seconds(np.sort(_Listed(source, kind).pts), stream)
+
+
+def _seconds(
+    pts: npt.NDArray[np.int64], stream: VideoStream | AudioStream
+) -> npt.NDArray[np.float64]:
+    assert stream.time_base is not None
+    tb = stream.time_base
+    return pts.astype(np.float64) * tb.numerator / tb.denominator

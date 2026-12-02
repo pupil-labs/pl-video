@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from functools import cached_property
 from itertools import chain, dropwhile
 from os import PathLike
+from typing import Literal
 
 import av
 import av.error
@@ -19,6 +20,9 @@ FEW_THREADS = 4
 
 
 class Decoder:
+    _upcoming: list["av.Packet[VideoStream]"]
+    _ahead: dict[int, VideoFrame]
+
     def __init__(
         self,
         path: str | PathLike[str],
@@ -39,17 +43,10 @@ class Decoder:
         tb = self.stream.time_base
         assert tb is not None
         self._tb_num, self._tb_den = tb.numerator, tb.denominator
-        self._packets: Iterator[av.Packet[VideoStream]] = self._container.demux(
-            self.stream
-        )
-        self._upcoming: list[av.Packet[VideoStream]] = []
-        self._next_start = 0
-        self._at_end = False
         self._queue: deque[av.Packet[VideoStream]] = deque()
         self._slots: dict[int, deque[int]] = {}
         self._groups: deque[_Group] = deque()
-        self._drain_at_group_end = True
-        self._ahead: dict[int, VideoFrame] = {}
+        self._restart(self._container.demux(self.stream), 0)
 
     def __len__(self) -> int:
         if self._mp4:
@@ -235,7 +232,7 @@ class Decoder:
             # dts, so it lands on an earlier keyframe when frames show long after
             # they decode.
             self._container.seek(dts, stream=self.stream, backward=False)
-            self._packets = dropwhile(
+            packets: Iterator[av.Packet[VideoStream]] = dropwhile(
                 lambda packet: packet.dts is None or packet.dts < dts,
                 self._container.demux(self.stream),
             )
@@ -243,7 +240,12 @@ class Decoder:
             assert self._listed is not None
             pts = int(self._listed.pts[keyframe])
             self._container.seek(pts, stream=self.stream, backward=True)
-            self._packets = _starting_at(pts, self._container.demux(self.stream))
+            packets = _starting_at(pts, self._container.demux(self.stream))
+        self._restart(packets, start)
+        self._load_group(after_seek=True, own_leading=start == keyframe)
+
+    def _restart(self, packets: Iterator["av.Packet[VideoStream]"], start: int) -> None:
+        self._packets = packets
         self._upcoming = []
         self._next_start = start
         self._at_end = False
@@ -252,7 +254,6 @@ class Decoder:
         self._groups.clear()
         self._drain_at_group_end = True
         self._ahead = {}
-        self._load_group(after_seek=True, own_leading=start == keyframe)
 
     def step(self) -> list[VideoFrame]:
         if not self._queue:
@@ -398,9 +399,13 @@ def _starting_at(
 
 
 class _Listed:
-    def __init__(self, source: str | PathLike[str]) -> None:
+    def __init__(
+        self, source: str | PathLike[str], kind: Literal["video", "audio"] = "video"
+    ) -> None:
         with av.open(source, "r") as container:
-            stream = container.streams.video[0]
+            streams = container.streams
+            stream = streams.video[0] if kind == "video" else streams.audio[0]
+            discard_all_but(container, stream)
             read = [
                 (packet.pts, packet.duration, packet.is_keyframe)
                 for packet in container.demux(stream)
@@ -409,6 +414,14 @@ class _Listed:
         self.pts = np.array([pts for pts, _, _ in read], np.int64)
         self.durations = np.array([duration for _, duration, _ in read], np.int64)
         self.keyframes = np.flatnonzero([keyframe for _, _, keyframe in read])
+
+
+def discard_all_but(
+    container: av.container.InputContainer, kept: av.stream.Stream
+) -> None:
+    for stream in container.streams:
+        if stream is not kept:
+            stream.discard = av.stream.Discard.all  # or demuxing reads them
 
 
 class _Group:
