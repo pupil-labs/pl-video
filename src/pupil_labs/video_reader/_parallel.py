@@ -9,7 +9,7 @@ from pupil_labs.video_reader.frame import VideoFrame
 
 
 class Job(NamedTuple):
-    keyframe: int
+    start: int
     targets: list[int]
 
 
@@ -24,8 +24,8 @@ def frames_in_order(
     upcoming = next(jobs, None)
     if upcoming is None:
         return
-    start, stop = decoder.group_of(upcoming.keyframe)
-    group_length = stop - start
+    first, stop = decoder.group_of(upcoming.start)
+    group_length = stop - first
     big_frames = decoder.big_frames
     # Two keyframe groups of big frames take too much memory.
     budget = (1 if big_frames else 2) * group_length
@@ -34,13 +34,11 @@ def frames_in_order(
         FEW_THREADS: LifoQueue(),
     }
 
-    def collect(
-        threads: int, keyframe: int, targets: list[int]
-    ) -> dict[int, VideoFrame]:
+    def collect(threads: int, start: int, targets: list[int]) -> dict[int, VideoFrame]:
         decoders = idle[threads]
         worker = open_decoder(threads) if decoders.empty() else decoders.get()
         try:
-            return worker.collect(keyframe, targets)
+            return worker.collect(start, targets)
         finally:
             decoders.put(worker)
 
@@ -54,17 +52,17 @@ def frames_in_order(
             not pending
             or (len(pending) < WORKERS and in_flight + len(upcoming.targets) <= budget)
         ):
-            keyframe, targets = upcoming
+            start, targets = upcoming
             dense = 2 * len(targets) >= group_length
-            stepping_back = previous is not None and keyframe < previous
+            stepping_back = previous is not None and start < previous
             in_caller = previous is None or (dense and big_frames and stepping_back)
             if in_caller:
                 future = None
             else:
                 threads = ALL_THREADS if dense and big_frames else FEW_THREADS
-                future = pool.submit(collect, threads, keyframe, targets)
+                future = pool.submit(collect, threads, start, targets)
             pending.append((upcoming, future))
-            previous = keyframe
+            previous = start
             in_flight += len(targets)
             upcoming = next(jobs, None)
 
@@ -72,11 +70,11 @@ def frames_in_order(
         try:
             submit_what_fits()
             while pending:
-                (keyframe, targets), future = pending.popleft()
+                (start, targets), future = pending.popleft()
                 in_flight -= len(targets)
                 if future is None:
                     submit_what_fits()
-                    frames = decoder.collect(keyframe, targets)
+                    frames = decoder.collect(start, targets)
                 else:
                     frames = future.result()
                     submit_what_fits()

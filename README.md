@@ -87,7 +87,7 @@ with VideoReader(video_path) as video:
     at_12_5_s = video[np.searchsorted(video.timestamps, 12.5)]  # a frame by time
 ```
 
-It assumes closed keyframe groups, as Neon and Pupil Invisible write them: no frame refers to one before its group's keyframe. On an open-GOP file it returns wrong images for the frames that do.
+Open keyframe groups, as x265 writes by default, read correctly too: a frame shown before its keyframe that refers to the group before is decoded with that group. The reader finds those frames from the composition offsets (`ctts`) in the file's tables, so a fragmented MP4 that keeps them elsewhere, or a URL whose server takes no range requests, returns wrong images for them.
 
 `video_path` can also be a URL that FFmpeg opens, such as `https://`. Its `timestamps` come from the index FFmpeg builds when it opens the file, which holds decode times. When the video has B-frames, the reader adds the composition offsets (`ctts`) from the file's `moov` box, which it fetches with HTTP range requests: 5 requests and 1.5 MB for a 75-minute video. Without B-frames, it takes the track to have no composition offsets, as Neon and Pupil Invisible write it, and sends no request.
 

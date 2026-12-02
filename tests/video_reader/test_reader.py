@@ -1,6 +1,6 @@
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from fractions import Fraction
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -193,19 +193,50 @@ def test_a_fragmented_mp4_keeps_no_times_in_its_tables(tmp_path: Path) -> None:
     assert len(times) == 0
 
 
-@pytest.fixture
-def b_frames(tmp_path: Path) -> Path:
-    path = tmp_path / "b-frames.mp4"
+def _encode(path: Path, codec: str, params: str) -> Path:
+    gradient = np.tile(np.arange(64, dtype=np.uint8) * 4, (64, 1))
     with av.open(path, "w") as out:
-        stream = out.add_stream(
-            "libx264", rate=30, options={"x264-params": "bframes=3:keyint=12"}
-        )
+        stream = out.add_stream(codec, rate=30, options={f"{codec[3:]}-params": params})
+        assert isinstance(stream, av.VideoStream)
         stream.width = stream.height = 64
         for i in range(40):
-            image = np.full((64, 64, 3), i * 6, np.uint8)
+            image = np.stack([np.roll(gradient, i, axis=1), gradient.T, gradient], -1)
             out.mux(stream.encode(av.VideoFrame.from_ndarray(image, "bgr24")))
         out.mux(stream.encode())
     return path
+
+
+@pytest.fixture
+def b_frames(tmp_path: Path) -> Path:
+    return _encode(tmp_path / "b-frames.mp4", "libx264", "bframes=3:keyint=12")
+
+
+@pytest.mark.parametrize(
+    ("codec", "params"),
+    [
+        ("libx264", "bframes=3:keyint=12"),
+        ("libx264", "bframes=3:keyint=12:open-gop=1"),
+        ("libx265", "bframes=3:keyint=3:log-level=error"),
+    ],
+)
+def test_b_frames_read_as_decoding_in_order(
+    tmp_path: Path, codec: str, params: str
+) -> None:
+    path = _encode(tmp_path / "b.mp4", codec, params)
+    with av.open(path) as container:
+        decoded = sorted(
+            (f.pts, f.to_ndarray(format="bgr24").tobytes()) for f in container.decode()
+        )
+    reader = VideoReader(path)
+    order = np.random.default_rng(0).permutation(len(reader))
+
+    def read(frames: Iterable[VideoFrame]) -> list[tuple[int, bytes]]:
+        return [(f.pts, f.bgr.tobytes()) for f in frames]
+
+    assert read(reader) == decoded
+    assert read(reader[::-1]) == decoded[::-1]
+    assert read(reader[order]) == [decoded[i] for i in order]
+    assert read(reader[int(i)] for i in order) == [decoded[i] for i in order]
 
 
 def test_b_frames_get_their_timestamps_from_the_tables(
@@ -223,6 +254,10 @@ def test_b_frames_get_their_timestamps_from_the_tables(
 
 
 class _ServesRanges(SimpleHTTPRequestHandler):
+    def do_HEAD(self) -> None:
+        # As a presigned cloud storage URL, which is signed for GET only.
+        self.send_error(403)
+
     def do_GET(self) -> None:
         if "Range" not in self.headers:
             super().do_GET()
@@ -238,8 +273,8 @@ class _ServesRanges(SimpleHTTPRequestHandler):
 
 
 @pytest.fixture
-def served(tmp_path: Path) -> Iterator[str]:
-    handler = partial(_ServesRanges, directory=tmp_path)
+def served(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[str]:
+    handler = partial(getattr(request, "param", _ServesRanges), directory=tmp_path)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         yield f"http://127.0.0.1:{server.server_port}"
@@ -258,6 +293,16 @@ def test_a_url_has_the_timestamps_of_its_file(
         assert VideoReader(url).timestamps.tolist() == local
     audio = AudioReader(neon).timestamps.tolist()
     assert AudioReader(f"{served}/{neon.name}").timestamps.tolist() == audio
+
+
+@pytest.mark.parametrize("served", [SimpleHTTPRequestHandler], indirect=True)
+def test_a_url_without_range_requests_reads_frames(served: str, b_frames: Path) -> None:
+    local = VideoReader(b_frames)
+
+    remote = VideoReader(f"{served}/{b_frames.name}")
+
+    assert remote[30].pts == local[30].pts
+    assert remote.timestamps.tolist() == local.timestamps.tolist()
 
 
 def test_a_decoder_seeks_again_for_a_frame_it_already_handed_out() -> None:

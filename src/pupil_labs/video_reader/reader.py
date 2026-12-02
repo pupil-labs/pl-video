@@ -137,7 +137,7 @@ class VideoReader(_Reader[VideoFrame]):
     def _frames(self, indices: list[int]) -> Iterator[VideoFrame]:
         return frames_in_order(
             self._decoder,
-            lambda threads: Decoder(self._source, threads),
+            self._decoder.sibling,
             self._jobs(indices),
         )
 
@@ -232,7 +232,10 @@ def _timestamps(
             return times
     offsets: npt.NDArray[np.int64] | int = 0
     if local or (isinstance(stream, VideoStream) and stream.codec_context.has_b_frames):
-        offsets = composition_offsets(source, kind)
+        try:
+            offsets = composition_offsets(source, kind)
+        except ValueError:
+            return _read_timestamps(source, kind)
         if len(offsets) != len(entries):
             return _read_timestamps(source, kind)
     # FFmpeg's index holds decode times with the edit list applied. A URL without

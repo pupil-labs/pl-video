@@ -81,8 +81,11 @@ class _Ranges(io.RawIOBase):
             raise ValueError(f"{url}: not a local file or an http(s) URL")
         self._url = url
         self._position = 0
-        with self._request("HEAD", {}) as response:
-            self._size = int(response.headers["Content-Length"])
+        # A presigned URL takes GET only, so a byte's range tells the size.
+        with self._request("bytes=0-0") as response:
+            if response.status != 206:
+                raise ValueError(f"{url}: the server takes no range requests")
+            self._size = int(response.headers["Content-Range"].rpartition("/")[2])
 
     def readable(self) -> bool:
         return True
@@ -102,16 +105,16 @@ class _Ranges(io.RawIOBase):
         last = min(self._position + len(buffer), self._size) - 1
         if last < self._position:
             return 0
-        with self._request("GET", {"Range": f"bytes={self._position}-{last}"}) as r:
+        with self._request(f"bytes={self._position}-{last}") as r:
             data = r.read()
         buffer[: len(data)] = data
         self._position += len(data)
         return len(data)
 
-    def _request(self, method: str, headers: dict[str, str]) -> HTTPResponse:
+    def _request(self, byte_range: str) -> HTTPResponse:
         # __init__ allows http(s) only.
         request = urllib.request.Request(  # noqa: S310
-            self._url, headers=headers, method=method
+            self._url, headers={"Range": byte_range}
         )
         return urllib.request.urlopen(request)  # type: ignore[no-any-return]  # noqa: S310
 
